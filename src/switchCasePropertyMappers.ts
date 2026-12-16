@@ -14,6 +14,7 @@ import {
 import {
     checkIsPrototypeSetterKey,
     checkIsSafeKey,
+    createLookupObject,
     isPlainObject
 } from './utils';
 
@@ -69,7 +70,17 @@ export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IMod
             return camelCasedRelationships;
         }
 
-        return this.convertFromCamelCase(camelCasedRelationships);
+        // Only the relationship names change case: the values are the related models themselves, which the serializer reads
+        // again (their relationshipNames, relationships and nested includes) through this same mapper.
+        const kebabCasedRelationships = createLookupObject();
+        Object.keys(camelCasedRelationships).forEach((camelName) => {
+            const kebabName = this.convertFromCamelCaseString(camelName);
+            if (checkIsSafeKey(kebabName)) {
+                kebabCasedRelationships[kebabName] = camelCasedRelationships[camelName];
+            }
+        });
+
+        return kebabCasedRelationships;
     }
 
     private convertFromCamelCase(stuff: unknown) {

@@ -120,6 +120,40 @@ describe('serialize: includeNames (issue #72)', () => {
     });
 });
 
+describe('serialize: SwitchCaseModelMapper keeps related models intact', () => {
+    const createModel = () => ({
+        type: 'article',
+        id: '1',
+        constructor: {
+            type: 'person',
+            id: '5',
+            fullName: 'P',
+            team: { type: 'team', id: '9', teamName: 'T' },
+            relationshipNames: ['team'],
+        },
+        relationshipNames: ['constructor'],
+    });
+    const expectedIncluded = [
+        { type: 'person', id: '5', attributes: { 'full-name': 'P' }, relationships: { team: { data: { type: 'team', id: '9' } } } },
+        { type: 'team', id: '9', attributes: { 'team-name': 'T' } },
+    ];
+
+    for (const includeNames of [['constructor.team'], { constructor: { team: null } } as Record<string, any>]) {
+        it(`links and includes constructor.team (${Array.isArray(includeNames) ? 'array' : 'tree'} form)`, () => {
+            const body = new Jsona({ modelPropertiesMapper: new SwitchCaseModelMapper() }).serialize({ stuff: createModel(), includeNames });
+            expect((body.data as { relationships: object }).relationships).to.deep.equal({ constructor: { data: { type: 'person', id: '5' } } });
+            expect(body.included).to.deep.equal(expectedIncluded);
+        });
+    }
+
+    it('converts only the keys of the relationship dictionary', () => {
+        const model = { type: 'article', id: '1', mainAuthor: { type: 'person', id: '5', fullName: 'P', relationshipNames: [] as string[] }, relationshipNames: ['mainAuthor'] };
+        const relationships = new SwitchCaseModelMapper().getRelationships(model);
+        expect(Object.keys(relationships)).to.deep.equal(['main-author']);
+        expect(relationships['main-author']).to.equal(model.mainAuthor);
+    });
+});
+
 describe('serialize: relationship lookups', () => {
     it('ignores a requested include that the model does not have, even when Object.prototype has it', () => {
         const body = new Jsona().serialize({ stuff: createArticle(), includeNames: ['toString', 'hasOwnProperty.x', 'town'] });
@@ -146,10 +180,19 @@ describe('serialize: relationship lookups', () => {
         }
         const jsona = new Jsona({ modelPropertiesMapper: new PlainRelationshipsMapper() });
         const stuff = { type: 'article', id: '1' };
-        for (const includeNames of [['toString', 'town'], JSON.parse('{"__proto__": null, "toString": null, "town": null}')]) {
-            const body = jsona.serialize({ stuff, includeNames });
-            expect(body.included).to.deep.equal([{ type: 'town', id: '7', attributes: {} }]);
+        const errors: unknown[] = [];
+        const originalError = console.error;
+        console.error = (...args: unknown[]) => errors.push(args);
+        try {
+            for (const includeNames of [['toString', 'town'], JSON.parse('{"__proto__": null, "toString": null, "town": null}')]) {
+                const body = jsona.serialize({ stuff, includeNames });
+                expect(body.included).to.deep.equal([{ type: 'town', id: '7', attributes: {} }]);
+            }
+        } finally {
+            console.error = originalError;
         }
+        // Nothing inherited was even attempted (an attempt would be skipped with an error).
+        expect(errors).to.deep.equal([]);
     });
 
     it('returns the relationships as a null-prototype dictionary', () => {
@@ -170,6 +213,51 @@ describe('serialize: relationship lookups', () => {
         Object.defineProperty(model, 'lazy', { enumerable: true, configurable: true, get: () => ({ type: 'tag', id: '3' }) });
         const relationships = new ModelPropertiesMapper().getRelationships(model);
         expect(relationships).to.deep.equal({ author: { type: 'person', id: '5' }, editor: null, lazy: { type: 'tag', id: '3' } });
+    });
+
+    it('ignores a declared but unset class relationship named constructor, next to a real one', () => {
+        class Article {
+            type = 'article';
+            id = '1';
+            relationshipNames = ['constructor', 'author', 'town'];
+            town = { type: 'town', id: '7', name: 'Tbilisi' };
+            get author() {
+                return { type: 'person', id: '5', name: 'P' };
+            }
+        }
+        const stuff = new Article();
+        expect(Object.keys(new ModelPropertiesMapper().getRelationships(stuff))).to.deep.equal(['author', 'town']);
+        const expectedIncluded = [
+            { type: 'person', id: '5', attributes: { name: 'P' } },
+            { type: 'town', id: '7', attributes: { name: 'Tbilisi' } },
+        ];
+        for (const includeNames of [['constructor', 'author', 'town'], { constructor: null, author: null, town: null } as Record<string, any>]) {
+            const body = new Jsona().serialize({ stuff, includeNames });
+            expect(Object.keys((body.data as { relationships: object }).relationships)).to.deep.equal(['author', 'town']);
+            expect(body.included).to.deep.equal(expectedIncluded);
+        }
+        // Own constructor data on a class instance is still a relationship.
+        const withOwn = Object.assign(new Article(), { constructor: { type: 'factory', id: '3' } });
+        expect(Object.keys(new ModelPropertiesMapper().getRelationships(withOwn))).to.deep.equal(['constructor', 'author', 'town']);
+    });
+
+    it('does not index an included item whose type is not a non-empty string', () => {
+        class TypelessMapper extends ModelPropertiesMapper {
+            getRelationships(model: { type: string }) {
+                return model.type === 'article' ? { bad: { id: '2' }, good: { type: 'tag', id: '3' } } : undefined;
+            }
+        }
+        const originalError = console.error;
+        console.error = () => undefined;
+        try {
+            const body = new Jsona({ modelPropertiesMapper: new TypelessMapper() }).serialize({
+                stuff: { type: 'article', id: '1' },
+                includeNames: ['bad', 'good'],
+            });
+            expect(body.included).to.deep.equal([{ type: 'tag', id: '3', attributes: {} }]);
+        } finally {
+            console.error = originalError;
+        }
     });
 
     it('skips relationship items whose type is not a non-empty string', () => {

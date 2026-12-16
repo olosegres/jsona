@@ -238,6 +238,12 @@ export class ModelsSerializer implements IModelsSerializer {
     ) {
         const id = this.propertiesMapper.getId(relationModel);
         const type = this.propertiesMapper.getType(relationModel);
+
+        if (!checkIsValidType(type)) {
+            console.error(`Can't include a related model, it doesn't have 'type', it was skipped`, relationModel);
+            return;
+        }
+
         let includeKey = type + id;
 
         if (!id || !builtIncluded[includeKey]) {

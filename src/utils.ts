@@ -19,13 +19,20 @@ export function checkIsSafeKey(key: unknown): key is string {
 }
 
 /**
- * Whether `key` is the object's own property or comes from its own class chain, never from Object.prototype: a model class's
- * accessors count, `toString` / `constructor` / `hasOwnProperty` inherited from Object do not.
+ * Whether `key` is a model's own field or a getter its class defines. Any other inherited member never counts: a class's
+ * `constructor` and methods, or `toString` / `hasOwnProperty` from Object.prototype.
  */
-export function checkHasModelProperty(object: unknown, key: string): boolean {
-    for (let current = object; current && current !== Object.prototype; current = Object.getPrototypeOf(current)) {
-        if (Object.prototype.hasOwnProperty.call(current, key)) {
-            return true;
+export function checkHasModelProperty(model: unknown, key: string): boolean {
+    if (!model || typeof model !== 'object') {
+        return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(model, key)) {
+        return true;
+    }
+    for (let current = Object.getPrototypeOf(model); current && current !== Object.prototype; current = Object.getPrototypeOf(current)) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, key);
+        if (descriptor) {
+            return typeof descriptor.get === 'function';
         }
     }
     return false;
