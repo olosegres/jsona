@@ -203,5 +203,11 @@ export const dataFormatter = new Jsona({
 });
 ```
 
+### Releases (maintainers)
+Releases are automated by GitHub Actions ([publish.yml](.github/workflows/publish.yml)); every push to `master` and every pull request runs the [tests](.github/workflows/test.yml).
+- **Daily** (09:37 Asia/Tbilisi) the release workflow checks the commits since the last release that touch what ships (`src/`, `package.json`, `rollup.config.js`, `tsconfig.json`): a `feat` releases a minor version, anything else a patch, nothing shipped releases nothing. A breaking change (`feat!:` or a `BREAKING CHANGE:` footer) is never released automatically: run the workflow by hand with `bump=major`. The rules live in [scripts/release-plan.mjs](scripts/release-plan.mjs).
+- **By hand**: Actions → *Release to npm* → *Run workflow* (`bump`, `force`, `dryRun`), or `npm version <level>` locally and `git push origin master --follow-tags`.
+- Each release runs the tests, publishes to npm with provenance (trusted publishing, no npm token), then commits the version to `master`, tags `vX.Y.Z` and creates a GitHub Release. If the run fails after the publish, re-run its failed jobs: the next release waits for it.
+
 ### License
 Jsona, examples provided in this repository and in the documentation are [MIT licensed](./LICENSE).

@@ -1,25 +1,302 @@
-name: Publish to npm
+name: Release to npm
 
+# One workflow, three ways in (README § Releases):
+#   - the daily schedule: releases only when something shipped changed since the last release (scripts/release-plan.mjs);
+#   - a manual dispatch (bump / force / dryRun inputs);
+#   - a `v*` tag pushed by hand (`npm version <level>` locally, then `git push origin master --follow-tags`).
+# Publishing uses npm trusted publishing (OIDC, provenance, no npm token anywhere): the package's Trusted Publisher on npmjs.com
+# names this repository, this file name (publish.yml) and the `release` environment — keep all three.
+#
+# gate → test → package → publish → release. npm gets the version BEFORE the repository does: a red job before `publish` publishes,
+# tags and pushes nothing, and the next run starts over. `release` (the version commit, the tag, master, the GitHub Release) runs only
+# once npm has the version. When it fails, npm has a version the repository does not: the next run refuses (the plan sees the version on
+# npm) until that run's failed jobs are re-run.
+#
+# Rights: only `publish` can mint the npm token (it installs nothing but the pinned npm and publishes the packed tarball, checked by
+# sha256); only `release` can write to the repository, and its token is in the environment of the push and the GitHub Release only.
+# A tag pushed with GITHUB_TOKEN starts no other workflow run, so the release's own tag push cannot publish twice.
 on:
+  schedule:
+    # 09:37 Tbilisi, off the top of the hour: GitHub delays scheduled runs at :00.
+    - cron: '37 9 * * *'
+      timezone: Asia/Tbilisi
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump. auto = from the commits since the last release; a major is released only with bump=major.'
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+      force:
+        description: 'With bump=auto: release a patch even when nothing shipped changed.'
+        type: boolean
+        default: false
+      dryRun:
+        description: 'Plan, test, build and pack only: no npm publish, no push, no GitHub Release.'
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
 jobs:
-  publish:
+  gate:
     runs-on: ubuntu-latest
-    environment: release
+    timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      kind: ${{ steps.plan.outputs.kind }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      needsBump: ${{ steps.plan.outputs.needsBump }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Release only from master
+        if: github.event_name != 'push' && github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::Releases are cut from master only; this run is on ${GITHUB_REF}."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the commits since the last release
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Plan the release
+        id: plan
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/notes"
+          node scripts/release-plan.mjs --bump "${INPUT_BUMP:-auto}" --force "${INPUT_FORCE:-false}" --notes "${RUNNER_TEMP}/notes/release-notes.md"
+      # A hand-pushed tag is released as tagged: package.json must carry its version, and npm must not have it yet.
+      - name: The pushed tag is the version to release
+        if: github.event_name == 'push'
+        env:
+          KIND: ${{ steps.plan.outputs.kind }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          NEEDS_BUMP: ${{ steps.plan.outputs.needsBump }}
+        run: |
+          if [ "${KIND}" != release ] || [ "${NEEDS_BUMP}" != false ] || [ "${TAG}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} is not package.json's unreleased version (the plan: ${KIND} ${TAG}, bump ${NEEDS_BUMP})."
+            exit 1
+          fi
+      - name: Summary
+        env:
+          KIND: ${{ steps.plan.outputs.kind }}
+          REASON: ${{ steps.plan.outputs.reason }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          if [ "${KIND}" = skip ]; then
+            echo "Nothing to release: ${REASON}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            { echo "### Release ${VERSION}"; echo; cat "${RUNNER_TEMP}/notes/release-notes.md"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.plan.outputs.kind == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    needs: gate
+    if: needs.gate.outputs.kind == 'release'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+
+  package:
+    # The version applied, built and packed: the tarball `publish` publishes. No publish right, no write right.
+    needs: [gate, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          # What is packed here is published: nothing restored from a cache runs in it.
+          package-manager-cache: false
+      - run: npm ci
+      - name: Apply the version
+        if: needs.gate.outputs.needsBump == 'true'
+        run: npm version "${VERSION}" --no-git-tag-version --ignore-scripts
+      - name: The package carries the release's version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "${version}" != "${VERSION}" ]; then
+            echo "::error::package.json carries ${version}, the release is ${VERSION}."
+            exit 1
+          fi
+      - run: npm run build
+      - name: Pack
+        id: pack
+        run: |
+          mkdir -p "${RUNNER_TEMP}/package"
+          npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/package" --json > "${RUNNER_TEMP}/pack.json"
+          tarball="$(node -p 'require(process.argv[1])[0].filename' "${RUNNER_TEMP}/pack.json")"
+          integrity="$(node -p 'require(process.argv[1])[0].integrity' "${RUNNER_TEMP}/pack.json")"
+          sha256="$(sha256sum "${RUNNER_TEMP}/package/${tarball}" | cut -d' ' -f1)"
+          {
+            echo "tarball=${tarball}"
+            echo "integrity=${integrity}"
+            echo "sha256=${sha256}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Packed ${tarball}, sha256 ${sha256}"
+          tar -tzf "${RUNNER_TEMP}/package/${tarball}"
+      - name: The packed package loads (ESM and CJS)
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/install-check" && cd "${RUNNER_TEMP}/install-check"
+          npm init -y > /dev/null
+          npm install --ignore-scripts --no-audit --no-fund "${RUNNER_TEMP}/package/${TARBALL}"
+          node --input-type=module -e "import { Jsona } from 'jsona'; if (typeof Jsona !== 'function') process.exit(1);"
+          node -e "const { Jsona } = require('jsona'); if (typeof Jsona !== 'function') process.exit(1);"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # npm gets the version: exactly the tarball `package` packed. The only job that can mint the publish token; it checks out nothing and
+    # installs nothing but the pinned npm, with no scripts. Not in a dry run.
+    needs: [gate, package]
+    if: inputs.dryRun != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      id-token: write # npm trusted publishing (OIDC)
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+      TARBALL: ${{ needs.package.outputs.tarball }}
+      SHA256: ${{ needs.package.outputs.sha256 }}
+      INTEGRITY: ${{ needs.package.outputs.integrity }}
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           registry-url: 'https://registry.npmjs.org'
-      - run: npm install -g npm@latest
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
-      - run: npm publish --provenance --access public
+          package-manager-cache: false
+      # Trusted publishing needs npm >= 11.5.1; an exact version, with no scripts.
+      - run: npm install -g --ignore-scripts 'npm@11.21.3'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+      - name: The tarball is the one the package job packed
+        run: echo "${SHA256}  ${RUNNER_TEMP}/package/${TARBALL}" | sha256sum -c -
+      # A re-run after the publish went through finds the same tarball on npm and goes on; another tarball under the version is refused.
+      - name: Publish to npm
+        working-directory: ${{ runner.temp }}/package
+        run: |
+          published="$(npm view "jsona@${VERSION}" dist.integrity 2> /dev/null || true)"
+          if [ -z "${published}" ]; then
+            npm publish "./${TARBALL}" --provenance --access public
+          elif [ "${published}" = "${INTEGRITY}" ]; then
+            echo "jsona@${VERSION} is on npm already, exactly this tarball (a re-run): not published again."
+          else
+            echo "::error::jsona@${VERSION} is on npm already, from another tarball; nothing is published."
+            exit 1
+          fi
+
+  release:
+    # Once npm has the version, the repository gets it: the version commit (when the run bumped it), the tag, master, the GitHub Release.
+    needs: [gate, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the version commit, the tag, master, the GitHub Release
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+      TAG: ${{ needs.gate.outputs.tag }}
+      NEEDS_BUMP: ${{ needs.gate.outputs.needsBump }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # master may have moved: the version commit is merged into it
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes
+      # Locally, no token: the version commit on the released commit, the tag on it, then master merged in when it moved meanwhile.
+      - name: Commit the version and tag it (locally)
+        id: prepare
+        if: github.event_name != 'push'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null; then
+            echo "${TAG} is on GitHub already (a re-run): nothing to push."
+            echo "isPushed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${NEEDS_BUMP}" = true ]; then
+            npm version "${VERSION}" --no-git-tag-version --ignore-scripts
+            git add package.json package-lock.json
+            git commit -m "chore(release): ${VERSION}"
+          fi
+          git tag -a "${TAG}" -m "${VERSION}"
+          git fetch origin master
+          if [ "${NEEDS_BUMP}" = true ] && [ "$(git rev-parse origin/master)" != "${GITHUB_SHA}" ]; then
+            git checkout -B release-merge origin/master
+            git merge --no-edit "${TAG}"
+          fi
+      # The only step with the push token: plain git. The token reaches git as an http header through this step's environment (masked).
+      - name: Push the tag (and master when the version was bumped)
+        if: github.event_name != 'push' && steps.prepare.outputs.isPushed != 'true'
+        env:
+          PUSH_TOKEN: ${{ github.token }}
+        run: |
+          basic="$(printf 'x-access-token:%s' "${PUSH_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${basic}"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}"
+          if [ "${NEEDS_BUMP}" = true ]; then
+            refs=(HEAD:refs/heads/master "refs/tags/${TAG}")
+          else
+            refs=("refs/tags/${TAG}")
+          fi
+          if ! git push --atomic origin "${refs[@]}"; then
+            echo "::error title=npm has ${VERSION}, the repository not yet::The push was refused (master moved meanwhile?). Re-run this run's failed jobs."
+            exit 1
+          fi
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes="${RUNNER_TEMP}/notes/release-notes.md"
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            gh release edit "${TAG}" --notes-file "${notes}"
+          else
+            gh release create "${TAG}" --verify-tag --title "${TAG}" --notes-file "${notes}"
+          fi
