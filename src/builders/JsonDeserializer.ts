@@ -9,6 +9,42 @@ import {
     TResourceIdObj,
 } from '../JsonaTypes';
 import { checkIsPrototypeSetterKey, createLookupObject } from '../utils';
+import { jsonStringify } from '../cache';
+
+/**
+ * A resource object linked with different meta gets a model per meta. Those repeated models are allowed this much work (attributes
+ * and linkages they copy): the larger of the floor and the factor times the work of all first models. m linkages with distinct meta
+ * to one resource of width w would otherwise cost m × w, quadratic in the body: a few hundred KB exhaust the memory.
+ */
+const REPEATED_MODELS_WORK_FLOOR = 1000000;
+const REPEATED_MODELS_WORK_FACTOR = 10;
+
+/** A resource object already built at least once: its models by the meta of the linkage that reached it, and what one model costs. */
+type TBuiltResource = {
+    work: number;
+    modelsByLinkageMeta: Map<string, TJsonaModel>;
+};
+
+/** The attributes and linkages a model of this resource object copies, plus one for the model itself. */
+const countResourceWork = (data: TJsonApiData): number => {
+    let work = 1;
+
+    if (data.attributes && typeof data.attributes === 'object') {
+        work += Object.keys(data.attributes).length;
+    }
+
+    if (data.relationships && typeof data.relationships === 'object') {
+        for (const name of Object.keys(data.relationships)) {
+            const linkage = data.relationships[name]?.data;
+            work += Array.isArray(linkage) ? linkage.length : 1;
+        }
+    }
+
+    return work;
+};
+
+/** A non-null object that is not an array: the only shape a resource object or a resource identifier object may have. */
+const checkIsObject = (value: unknown): boolean => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 export class JsonDeserializer implements IJsonaDeserializer {
 
@@ -18,6 +54,13 @@ export class JsonDeserializer implements IJsonaDeserializer {
     protected dataInObject;
     protected preferNestedDataFromData = false;
     protected includedInObject;
+    /**
+     * Built resource objects by the object itself, whatever the cache keys them by (it skips those without `id`). One model per
+     * linkage meta: two linkages to the same resource reuse its model, and a resource that links itself gets its own model back.
+     */
+    protected builtResources = new WeakMap<TJsonApiData, TBuiltResource>();
+    protected firstModelsWork = 0;
+    protected repeatedModelsWork = 0;
 
     constructor(propertiesMapper, deserializeCache, options) {
         this.setPropertiesMapper(propertiesMapper);
@@ -75,9 +118,25 @@ export class JsonDeserializer implements IJsonaDeserializer {
             return cachedModel;
         }
 
+        // A resource without attributes and relationships builds nothing below it, so a fresh model per linkage costs nothing.
+        const hasMembersToBuild = Boolean(data.attributes || data.relationships);
+        const linkageMetaKey = resourceIdObj?.meta ? jsonStringify(resourceIdObj.meta) : '';
+        let builtResource = hasMembersToBuild ? this.builtResources.get(data) : undefined;
+        const builtModel = builtResource?.modelsByLinkageMeta.get(linkageMetaKey);
+
+        if (builtModel) {
+            return builtModel;
+        }
+
+        if (hasMembersToBuild) {
+            builtResource = builtResource ? this.countRepeatedModel(builtResource) : this.countFirstModel(data);
+        }
+
         const model = this.pm.createModel(data.type);
 
-        this.dc.handleModel(model, data, resourceIdObj); // should be called before this.pm.setRelationships(model, relationships);
+        // both should be done before this.pm.setRelationships(model, relationships): a relationship back to this resource finds it
+        this.dc.handleModel(model, data, resourceIdObj);
+        builtResource?.modelsByLinkageMeta.set(linkageMetaKey, model);
 
         if (model) {
             this.pm.setId(model, data.id);
@@ -106,6 +165,24 @@ export class JsonDeserializer implements IJsonaDeserializer {
         }
 
         return model;
+    }
+
+    protected countFirstModel(data: TJsonApiData): TBuiltResource {
+        const builtResource: TBuiltResource = { work: countResourceWork(data), modelsByLinkageMeta: new Map() };
+        this.builtResources.set(data, builtResource);
+        this.firstModelsWork += builtResource.work;
+        return builtResource;
+    }
+
+    protected countRepeatedModel(builtResource: TBuiltResource): TBuiltResource {
+        this.repeatedModelsWork += builtResource.work;
+        const allowedWork = Math.max(REPEATED_MODELS_WORK_FLOOR, REPEATED_MODELS_WORK_FACTOR * this.firstModelsWork);
+
+        if (this.repeatedModelsWork > allowedWork) {
+            throw new Error('Jsona can not deserialize, the body links the same resources with too many different meta');
+        }
+
+        return builtResource;
     }
 
     buildRelationsByData(data: TJsonApiData, model: TJsonaModel): TJsonaRelationships | null {
@@ -209,15 +286,12 @@ export class JsonDeserializer implements IJsonaDeserializer {
             this.dataInObject = createLookupObject<TJsonApiData>();
 
             const { data } = this.body;
-            const dataLength = data.length;
+            const items = Array.isArray(data) ? data : [data];
 
-            if (data && dataLength) {
-                for (let i = 0; i < dataLength; i++) {
-                    let item = data[i];
+            for (const item of items) {
+                if (checkIsObject(item)) {
                     this.dataInObject[item.type + item.id] = item;
                 }
-            } else if (data) {
-                this.dataInObject[data.type + data.id] = data;
             }
         }
 
@@ -228,11 +302,13 @@ export class JsonDeserializer implements IJsonaDeserializer {
         if (!this.includedInObject) {
             this.includedInObject = createLookupObject<TJsonApiData>();
 
-            if (this.body.included) {
-                let includedLength = this.body.included.length;
-                for (let i = 0; i < includedLength; i++) {
-                    let item = this.body.included[i];
-                    this.includedInObject[item.type + item.id] = item;
+            const { included } = this.body;
+
+            if (Array.isArray(included)) {
+                for (const item of included) {
+                    if (checkIsObject(item)) {
+                        this.includedInObject[item.type + item.id] = item;
+                    }
                 }
             }
         }
