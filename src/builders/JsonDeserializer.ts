@@ -7,6 +7,7 @@ import {
     IJsonaDeserializer,
     IDeserializeCache,
     TResourceIdObj,
+    SwitchCaseJsonMapperOptionsType,
 } from '../JsonaTypes';
 import {
     checkIsPrototypeSetterKey,
@@ -20,7 +21,6 @@ import {
     omitReservedMembers,
 } from '../utils';
 import { jsonStringify } from '../cache';
-import { SwitchCaseJsonMapper } from '../switchCasePropertyMappers';
 
 /**
  * Repeated models may copy fields, convert nested values and resolve linkages. Allow the larger
@@ -34,6 +34,22 @@ const REPEATED_MODELS_WORK_FACTOR = 10;
 type TBuiltResource = {
     work: number;
     modelsByLinkageMeta: Map<string | undefined, TJsonaModel>;
+};
+
+type TCaseConversion = Required<Pick<SwitchCaseJsonMapperOptionsType, 'camelizeAttributes' | 'camelizeRelationships' | 'camelizeMeta'>>;
+
+/**
+ * Read the conversions a mapper has turned on from its fields, not its class: the ESM and CommonJS builds each have their
+ * own SwitchCaseJsonMapper, and an application may pass Jsona from one build a mapper from the other. A truthy field turns
+ * a conversion on, as in SwitchCaseJsonMapper; a custom mapper with such a field is charged as if it converted.
+ */
+const readCaseConversion = (mapper: IJsonPropertiesMapper): TCaseConversion => {
+    const fields = mapper as IJsonPropertiesMapper & SwitchCaseJsonMapperOptionsType;
+    return {
+        camelizeAttributes: Boolean(fields.camelizeAttributes),
+        camelizeRelationships: Boolean(fields.camelizeRelationships),
+        camelizeMeta: Boolean(fields.camelizeMeta),
+    };
 };
 
 /** Match SwitchCase's traversal: strings are passed through, but property names are scanned and converted. */
@@ -51,15 +67,15 @@ const countConversion = (value: unknown): number => {
 
 /** Each repeated parent also repeats its children's lookups, even on cache hits. */
 const countResourceWork = (data: TJsonApiData, mapper: IJsonPropertiesMapper): number => {
-    const conversion = mapper instanceof SwitchCaseJsonMapper ? mapper : undefined;
+    const conversion = readCaseConversion(mapper);
     let work = 1;
     if (data.attributes) {
-        work += conversion?.camelizeAttributes ? countConversion(data.attributes) : Object.keys(data.attributes).length;
+        work += conversion.camelizeAttributes ? countConversion(data.attributes) : Object.keys(data.attributes).length;
     }
-    if (data.meta && conversion?.camelizeMeta) work += countConversion(data.meta);
+    if (data.meta && conversion.camelizeMeta) work += countConversion(data.meta);
     if (data.relationships) {
         for (const name of Object.keys(data.relationships)) {
-            work += 1 + (conversion?.camelizeRelationships ? name.length : 0);
+            work += 1 + (conversion.camelizeRelationships ? name.length : 0);
             const relation = data.relationships[name];
             if (relation == null || checkIsPrototypeSetterKey(name) || checkIsReservedMemberName(name)) continue;
             if (!checkIsRecord(relation)) throw new Error('Jsona can not deserialize, a relationship is not an object');
@@ -184,7 +200,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
         }
 
         // Meta-only models stay fresh per linkage, but camelizing them still makes a deep copy.
-        if (hasMembersToBuild || (data.meta && this.pm instanceof SwitchCaseJsonMapper && this.pm.camelizeMeta)) {
+        if (hasMembersToBuild || (data.meta && readCaseConversion(this.pm).camelizeMeta)) {
             builtResource = builtResource ? this.countRepeatedModel(builtResource) : this.countFirstModel(data);
         }
 
