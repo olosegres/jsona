@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { expect } from 'chai';
-import { planRelease, classifyCommit, collectReleaseFacts } from '../scripts/release-plan.mjs';
+import { planRelease, classifyCommit, collectReleaseFacts, verifyExistingTag } from '../scripts/release-plan.mjs';
 
 const publishedVersions = ['1.13.0', '1.14.0'];
 const taggedOnMaster = { isPresent: true, isOnMaster: true };
@@ -133,6 +133,16 @@ describe('release facts from git', () => {
             git('add', path);
             git('commit', '-q', '-m', message);
         };
+        writeFileSync(join(cwd, 'package.json'), `${JSON.stringify({ name: 'fixture', version: '1.0.0' }, null, 2)}\n`);
+        writeFileSync(
+            join(cwd, 'package-lock.json'),
+            `${JSON.stringify(
+                { name: 'fixture', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'fixture', version: '1.0.0' } } },
+                null,
+                2,
+            )}\n`,
+        );
+        git('add', 'package.json', 'package-lock.json');
         commitFile('src/index.ts', 'export const a = 1;\n', 'feat: first');
         git('tag', 'v1.0.0');
         return { cwd, git, commitFile };
@@ -181,6 +191,81 @@ describe('release facts from git', () => {
         expect(collectReleaseFacts({ cwd, latestVersion: '1.0.1', masterRef: 'master' }).latestTag).to.deep.equal({
             isPresent: true,
             isOnMaster: false,
+        });
+    });
+    describe('a change and its full revert', () => {
+        for (const subject of ['feat!: break the API', 'feat: add a thing']) {
+            for (const force of [false, true]) {
+                it(`${subject}, reverted, ${force ? 'forced → a patch' : 'unforced → no release'}`, () => {
+                    const { cwd, git, commitFile } = createRepository();
+                    commitFile('src/index.ts', 'export const a = 2;\n', subject);
+                    git('revert', '--no-edit', 'HEAD');
+                    const facts = collectReleaseFacts({ cwd, latestVersion: '1.0.0', masterRef: 'master' });
+                    const plan = planRelease({
+                        currentVersion: '1.0.0',
+                        latestVersion: '1.0.0',
+                        publishedVersions: ['1.0.0'],
+                        ...facts,
+                        bump: 'auto',
+                        force,
+                    });
+                    expect(plan).to.deep.equal(
+                        force
+                            ? { kind: 'release', version: '1.0.1', needsBump: true, level: 'patch' }
+                            : { kind: 'skip', reason: 'Nothing shipped changed since 1.0.0.' },
+                    );
+                });
+            }
+        }
+    });
+
+    describe('an existing release tag on a re-run', () => {
+        const npmVersion = (cwd: string, version: string) =>
+            execFileSync('npm', ['version', version, '--no-git-tag-version', '--ignore-scripts'], { cwd, stdio: 'ignore' });
+
+        /** The run released `runSha`; someone (or an earlier attempt) tagged v1.0.1 on a child commit of it on master. */
+        const createTaggedChild = (extraEdit: boolean) => {
+            const { cwd, git } = createRepository();
+            const runSha = git('rev-parse', 'HEAD');
+            npmVersion(cwd, '1.0.1');
+            if (extraEdit) {
+                writeFileSync(join(cwd, 'src/index.ts'), 'export const a = 9;\n');
+            }
+            git('add', '-A');
+            git('commit', '-q', '-m', 'chore(release): 1.0.1');
+            git('tag', '-a', 'v1.0.1', '-m', '1.0.1');
+            // What the release job does before checking: the run's commit, the version applied and staged.
+            git('checkout', '-q', runSha);
+            npmVersion(cwd, '1.0.1');
+            git('add', 'package.json', 'package-lock.json');
+            return { cwd, git, runSha };
+        };
+        const verify = (cwd: string, runSha: string, needsBump: boolean, tag = 'v1.0.1') =>
+            verifyExistingTag({ cwd, tag, runSha, needsBump, masterRef: 'master' });
+
+        it('accepts a version-only child of the released commit', () => {
+            const { cwd, runSha } = createTaggedChild(false);
+            expect(verify(cwd, runSha, true)).to.equal(true);
+        });
+
+        it('refuses a same-version child that also edits the source', () => {
+            const { cwd, runSha } = createTaggedChild(true);
+            expect(() => verify(cwd, runSha, true)).to.throw('changes more than the version');
+        });
+
+        it('refuses a version-only commit whose parent is not the released commit', () => {
+            const { cwd, git } = createTaggedChild(false);
+            const otherSha = git('commit-tree', '-m', 'other', git('write-tree'));
+            expect(() => verify(cwd, otherSha, true)).to.throw('not a single commit on');
+        });
+
+        it('answers false when there is no tag, and checks the exact commit for an as-is release', () => {
+            const { cwd, git } = createRepository();
+            const runSha = git('rev-parse', 'HEAD');
+            expect(verify(cwd, runSha, false, 'v9.9.9')).to.equal(false);
+            expect(verify(cwd, runSha, false, 'v1.0.0')).to.equal(true);
+            git('commit', '-q', '--allow-empty', '-m', 'later');
+            expect(() => verify(cwd, git('rev-parse', 'HEAD'), false, 'v1.0.0')).to.throw('is not the released');
         });
     });
 });

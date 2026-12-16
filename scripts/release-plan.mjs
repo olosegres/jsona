@@ -4,7 +4,8 @@
 //
 // Policy (README § Releases):
 //   - the last release is npm's `latest`; its tag `v<latest>` must be on master, else every run stops (an unfinished release);
-//   - nothing in the shipped paths (shippedPaths) differs from that tag → no release (unless `force`, then a patch);
+//   - nothing in the shipped paths (shippedPaths) differs from that tag → no release (unless `force`, then a patch), whatever the
+//     commits since say;
 //   - the bump level comes from the Conventional Commits that touched the shipped paths: `feat` → minor, anything else → patch;
 //   - a breaking change (`type!:`, also `perf-fix!:`, or a `BREAKING CHANGE:` footer) is released only by a dispatch with bump=major;
 //   - package.json carrying a version npm does not have yet (bumped by hand) is released as is, when it is at least the bump the
@@ -88,7 +89,8 @@ export function planRelease({ currentVersion, latestVersion, publishedVersions, 
             `npm's latest version ${latestVersion} has no tag v${latestVersion} on master. ${getRecoverySteps(latestVersion)}`,
         );
     }
-    const neededLevel = getHighestLevel(commits.map(classifyCommit));
+    // No shipped file differs from the last release (a change and its revert): the commits ship nothing, their levels do not count.
+    const neededLevel = hasShippedChanges ? getHighestLevel(commits.map(classifyCommit)) : 'patch';
     if (neededLevel === 'major' && bump !== 'major') {
         throw new Error('A breaking change is waiting to ship: a major version is released only by a dispatch with bump=major.');
     }
@@ -192,8 +194,43 @@ function writeOutputs(outputs) {
     console.log(lines.join('\n'));
 }
 
+/**
+ * On a re-run of the release job: whether `tag` is on GitHub already as exactly what this run pushes. As-is release: the tag is the
+ * run's commit itself. Bumped release: its one parent is the run's commit and its tree is the index the caller prepared (the run's
+ * commit plus `npm version` staged), so a tag that also carries any other change is refused. Either way it must be on master.
+ * @returns {boolean} true = the tag is this release's (nothing to push); false = no such tag yet
+ */
+export function verifyExistingTag({ cwd, tag, runSha, needsBump, masterRef = 'origin/master' }) {
+    const tagCommit = tryGit(cwd, ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`]);
+    if (!tagCommit.isOk) {
+        return false;
+    }
+    const tagged = tagCommit.output;
+    const fail = (reason) => {
+        throw new Error(`${tag} on GitHub points at ${tagged}, which ${reason}. Finish by hand: README § Releases.`);
+    };
+    if (needsBump) {
+        const parents = runGit(cwd, ['rev-list', '--parents', '-n', '1', tagged]).split(' ').slice(1);
+        if (parents.length !== 1 || parents[0] !== runSha) {
+            fail(`is not a single commit on the released ${runSha}`);
+        }
+        if (runGit(cwd, ['rev-parse', `${tagged}^{tree}`]) !== runGit(cwd, ['write-tree'])) {
+            fail(`changes more than the version on the released ${runSha}`);
+        }
+    } else if (tagged !== runSha) {
+        fail(`is not the released ${runSha}`);
+    }
+    if (!tryGit(cwd, ['merge-base', '--is-ancestor', tagged, masterRef]).isOk) {
+        fail('is not on master');
+    }
+    return true;
+}
+
 function parseArgs(argv) {
-    const args = { bump: 'auto', force: 'false', notes: '', master: 'origin/master' };
+    const args = { command: 'plan', bump: 'auto', force: 'false', notes: '', master: 'origin/master' };
+    if (argv[0] && !argv[0].startsWith('--')) {
+        args.command = argv.shift();
+    }
     for (let index = 0; index < argv.length; index += 2) {
         args[argv[index].replace(/^--/, '')] = argv[index + 1] ?? '';
     }
@@ -203,6 +240,17 @@ function parseArgs(argv) {
 async function main() {
     const args = parseArgs(process.argv.slice(2));
     const cwd = process.cwd();
+    if (args.command === 'verify-tag') {
+        const isPushed = verifyExistingTag({
+            cwd,
+            tag: args.tag,
+            runSha: args['run-sha'],
+            needsBump: args['needs-bump'] === 'true',
+            masterRef: args.master,
+        });
+        writeOutputs({ isPushed });
+        return;
+    }
     const { name, version: currentVersion } = JSON.parse(readFileSync('package.json', 'utf8'));
     const { latestVersion, publishedVersions } = await readRegistry(name);
     const facts = collectReleaseFacts({ cwd, latestVersion, masterRef: args.master });
