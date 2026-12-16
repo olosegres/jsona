@@ -42,6 +42,11 @@ concurrency:
 
 permissions: {}
 
+# An explicit `shell: bash` runs every step as `bash -eo pipefail`: without it a failing command before a pipe (`a | b`) goes unnoticed.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -279,10 +284,15 @@ jobs:
             npm version "${VERSION}" --no-git-tag-version --ignore-scripts
             git add package.json package-lock.json
           fi
-          isPushed="$(node scripts/release-plan.mjs verify-tag --tag "${TAG}" --run-sha "${GITHUB_SHA}" --needs-bump "${NEEDS_BUMP}" --master origin/master | sed -n 's/^isPushed=//p')"
-          if [ "${isPushed}" = true ]; then
+          # No pipe: a failing verifier fails this assignment and the step. Only its literal `isPushed=false` lets the tag be made.
+          verdict="$(node scripts/release-plan.mjs verify-tag --tag "${TAG}" --run-sha "${GITHUB_SHA}" --needs-bump "${NEEDS_BUMP}" --master origin/master)"
+          if [ "${verdict}" = isPushed=true ]; then
             echo "${TAG} is on GitHub already, exactly this release (a re-run): nothing to push."
             exit 0
+          fi
+          if [ "${verdict}" != isPushed=false ]; then
+            echo "::error::The tag check answered \"${verdict}\", not isPushed=true or isPushed=false: nothing is tagged."
+            exit 1
           fi
           if [ "${NEEDS_BUMP}" = true ]; then
             git commit -m "chore(release): ${VERSION}"

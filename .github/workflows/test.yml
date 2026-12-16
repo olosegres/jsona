@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# `bash -eo pipefail` for every step as in publish.yml.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     runs-on: ubuntu-latest
