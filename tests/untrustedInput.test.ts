@@ -105,6 +105,29 @@ describe('deserialize: work stays proportional to the body', () => {
         expect(() => new Jsona().deserialize(body)).to.throw(Error, deserializeErrorPattern);
     });
 
+    it('serializes the meta of a resource once, however many linkages reach it', () => {
+        const meta = { note: 'x'.repeat(50000) };
+        const body = {
+            data: { type: 'list', id: '1', relationships: { items: { data: Array.from({ length: 2000 }, () => ({ type: 'item', id: '1' })) } } },
+            included: [{ type: 'item', id: '1', meta, attributes: { name: 'first' } }],
+        };
+        const originalStringify = JSON.stringify;
+        let stringifiedLength = 0;
+        JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+            const result = originalStringify(...args);
+            stringifiedLength += result?.length ?? 0;
+            return result;
+        }) as typeof JSON.stringify;
+
+        try {
+            new Jsona().deserialize(body);
+        } finally {
+            JSON.stringify = originalStringify;
+        }
+
+        expect(stringifiedLength).to.be.below(4 * originalStringify(meta).length);
+    });
+
     it('skips empty entries of data and included instead of failing on them', () => {
         const model = new Jsona().deserialize({
             data: [null, { type: 'article', id: '1', relationships: { author: { data: { type: 'person', id: '2' } } } }],
