@@ -40,7 +40,7 @@ const createArticle = () => ({
     type: 'article',
     id: '1',
     title: 'Hello',
-    town: { type: 'town', id: '7', name: 'Tbilisi' },
+    town: { type: 'town', id: '7', name: 'Springfield' },
     relationshipNames: ['town'],
 });
 
@@ -55,7 +55,7 @@ describe('serialize: includeNames (issue #72)', () => {
     it('keeps the other include paths next to a __proto__ one', () => {
         const body = new Jsona().serialize({ stuff: createArticle(), includeNames: ['__proto__.pp', 'town'] });
         checkIsPrototypeClean();
-        expect(body.included).to.deep.equal([{ type: 'town', id: '7', attributes: { name: 'Tbilisi' } }]);
+        expect(body.included).to.deep.equal([{ type: 'town', id: '7', attributes: { name: 'Springfield' } }]);
     });
 
     it('builds the tree on own null-prototype nodes, skipping only paths with a __proto__ step', () => {
@@ -88,7 +88,7 @@ describe('serialize: includeNames (issue #72)', () => {
         const includeTree = JSON.parse('{"__proto__": {"pp": null}, "town": null}');
         const body = new Jsona().serialize({ stuff: createArticle(), includeNames: includeTree });
         checkIsPrototypeClean();
-        expect(body.included).to.deep.equal([{ type: 'town', id: '7', attributes: { name: 'Tbilisi' } }]);
+        expect(body.included).to.deep.equal([{ type: 'town', id: '7', attributes: { name: 'Springfield' } }]);
     });
 
     describe('relationships legitimately named constructor or prototype', () => {
@@ -157,7 +157,7 @@ describe('serialize: SwitchCaseModelMapper keeps related models intact', () => {
 describe('serialize: relationship lookups', () => {
     it('ignores a requested include that the model does not have, even when Object.prototype has it', () => {
         const body = new Jsona().serialize({ stuff: createArticle(), includeNames: ['toString', 'hasOwnProperty.x', 'town'] });
-        expect(body.included).to.deep.equal([{ type: 'town', id: '7', attributes: { name: 'Tbilisi' } }]);
+        expect(body.included).to.deep.equal([{ type: 'town', id: '7', attributes: { name: 'Springfield' } }]);
     });
 
     it('reads declared relationships from the model, not from Object.prototype', () => {
@@ -220,7 +220,7 @@ describe('serialize: relationship lookups', () => {
             type = 'article';
             id = '1';
             relationshipNames = ['constructor', 'author', 'town'];
-            town = { type: 'town', id: '7', name: 'Tbilisi' };
+            town = { type: 'town', id: '7', name: 'Springfield' };
             get author() {
                 return { type: 'person', id: '5', name: 'P' };
             }
@@ -229,7 +229,7 @@ describe('serialize: relationship lookups', () => {
         expect(Object.keys(new ModelPropertiesMapper().getRelationships(stuff))).to.deep.equal(['author', 'town']);
         const expectedIncluded = [
             { type: 'person', id: '5', attributes: { name: 'P' } },
-            { type: 'town', id: '7', attributes: { name: 'Tbilisi' } },
+            { type: 'town', id: '7', attributes: { name: 'Springfield' } },
         ];
         for (const includeNames of [['constructor', 'author', 'town'], { constructor: null, author: null, town: null } as Record<string, any>]) {
             const body = new Jsona().serialize({ stuff, includeNames });
