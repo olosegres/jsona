@@ -1,6 +1,6 @@
 name: Release to npm
 
-# Two ways in, both on master only (README § Releases):
+# Two ways in, both on master only (DEVELOPMENT.md § Releases):
 #   - the daily schedule: releases only when something shipped changed since the last release (scripts/release-plan.mjs);
 #   - a manual dispatch (bump / force / dryRun inputs). A version bumped by hand in package.json on master is released as is.
 # No tag push starts a release: a tag can point at any commit, and only master may reach the `release` environment's OIDC.
@@ -10,16 +10,15 @@ name: Release to npm
 # gate → test → package → publish → release. npm gets the version BEFORE the repository does: a red job before `publish` publishes,
 # tags and pushes nothing, and the next run starts over. `release` (the version commit, the tag, master, the GitHub Release) runs only
 # once npm has the version. When it fails, npm has a version the repository does not: every later run stops (npm's latest has no tag on
-# master) until that run's failed jobs are re-run or the release is finished by hand (README § Releases).
+# master) until that run's failed jobs are re-run or the release is finished by hand (DEVELOPMENT.md § Releases).
 #
 # Rights: only `publish` can mint the npm token (it installs nothing but the pinned npm and publishes the packed tarball, checked by
 # sha256); only `release` can write to the repository, and its token is in the environment of the push and the GitHub Release only.
 # A tag pushed with GITHUB_TOKEN starts no other workflow run, so the release's own tag push cannot publish twice.
 on:
   schedule:
-    # 09:37 Tbilisi, off the top of the hour: GitHub delays scheduled runs at :00.
-    - cron: '37 9 * * *'
-      timezone: Asia/Tbilisi
+    # 05:37 UTC, off the top of the hour: GitHub delays scheduled runs at :00.
+    - cron: '37 5 * * *'
   workflow_dispatch:
     inputs:
       bump:
@@ -90,7 +89,7 @@ jobs:
           status=0
           git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null || status=$?
           if [ "${status}" -ne 2 ]; then
-            echo "::error::${TAG} exists on GitHub already, or GitHub could not be asked (git ls-remote: ${status}): README § Releases, \"When a release did not finish\"."
+            echo "::error::${TAG} exists on GitHub already, or GitHub could not be asked (git ls-remote: ${status}): DEVELOPMENT.md § When a release did not finish."
             exit 1
           fi
       - name: Summary
