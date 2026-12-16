@@ -5,6 +5,7 @@ import {
     TJsonaModel,
     TJsonaRelationships, TJsonaRelationshipBuild, TJsonApiLinks, TResourceIdObj
 } from './JsonaTypes';
+import { checkIsPrototypeSetterKey } from './utils';
 
 export const RELATIONSHIP_NAMES_PROP = 'relationshipNames';
 
@@ -35,7 +36,7 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
 
         const attributes = {};
         Object.keys(model).forEach((attrName) => {
-            if (exceptProps.indexOf(attrName) === -1) {
+            if (exceptProps.indexOf(attrName) === -1 && !checkIsPrototypeSetterKey(attrName)) {
                 attributes[attrName] = model[attrName];
             }
         });
@@ -60,7 +61,7 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
 
         const relationships = {};
         relationshipNames.forEach((relationName) => {
-            if (model[relationName] !== undefined) {
+            if (!checkIsPrototypeSetterKey(relationName) && model[relationName] !== undefined) {
                 relationships[relationName] = model[relationName];
             }
         });
@@ -102,8 +103,11 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
     }
 
     setAttributes(model: TJsonaModel, attributes: TAnyKeyValueObject) {
+        // "__proto__" from parsed JSON is an own key here; assigned to the model it would replace the model's prototype.
         Object.keys(attributes).forEach((propName) => {
-            model[propName] = attributes[propName];
+            if (!checkIsPrototypeSetterKey(propName)) {
+                model[propName] = attributes[propName];
+            }
         });
     }
 
@@ -120,8 +124,9 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
     }
 
     setRelationships(model: TJsonaModel, relationships: TJsonaRelationships) {
+        const newNames = Object.keys(relationships).filter((propName) => !checkIsPrototypeSetterKey(propName));
 
-        Object.keys(relationships).forEach((propName) => {
+        newNames.forEach((propName) => {
             if (typeof relationships[propName] === 'function') {
                 defineRelationGetter(model, propName, <TJsonaRelationshipBuild> relationships[propName]);
             } else {
@@ -129,7 +134,6 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
             }
         });
 
-        const newNames = Object.keys(relationships);
         const currentNames = model[RELATIONSHIP_NAMES_PROP];
 
         if (currentNames && currentNames.length) {

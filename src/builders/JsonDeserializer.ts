@@ -8,6 +8,7 @@ import {
     IDeserializeCache,
     TResourceIdObj,
 } from '../JsonaTypes';
+import { checkIsPrototypeSetterKey, createLookupObject } from '../utils';
 
 export class JsonDeserializer implements IJsonaDeserializer {
 
@@ -111,8 +112,15 @@ export class JsonDeserializer implements IJsonaDeserializer {
         const readyRelations = {};
 
         if (data.relationships) {
-            for (let k in data.relationships) {
+            // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype.
+            const relationNames = Object.keys(data.relationships).filter((k) => !checkIsPrototypeSetterKey(k));
+
+            for (const k of relationNames) {
                 const relation = data.relationships[k];
+
+                if (!relation) {
+                    continue;
+                }
 
                 if (Array.isArray(relation.data)) {
                     readyRelations[k] = [];
@@ -197,7 +205,8 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
     buildDataInObject(): { [key: string]: TJsonApiData } {
         if (!this.dataInObject) {
-            this.dataInObject = {};
+            // Keyed by type + id from the input: no prototype, so no key resolves to an inherited member.
+            this.dataInObject = createLookupObject<TJsonApiData>();
 
             const { data } = this.body;
             const dataLength = data.length;
@@ -217,7 +226,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
     buildIncludedInObject(): { [key: string]: TJsonApiData } {
         if (!this.includedInObject) {
-            this.includedInObject = {};
+            this.includedInObject = createLookupObject<TJsonApiData>();
 
             if (this.body.included) {
                 let includedLength = this.body.included.length;

@@ -1,6 +1,7 @@
 import {
     IDeserializeCache, TAnyKeyValueObject, TJsonaModel, TJsonApiData, TResourceIdObj
 } from './JsonaTypes';
+import { createLookupObject } from './utils';
 
 
 export function jsonStringify(json: TAnyKeyValueObject): string {
@@ -18,7 +19,7 @@ export function jsonStringify(json: TAnyKeyValueObject): string {
 
 export class DeserializeCache implements IDeserializeCache {
 
-    protected cachedModels = {};
+    protected cachedModels = createLookupObject<TJsonaModel>();
 
     getCachedModel(data:TJsonApiData, resourceIdObject: TResourceIdObj) {
         const entityKey = this.createCacheKey(data, resourceIdObject);

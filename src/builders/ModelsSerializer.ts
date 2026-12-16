@@ -9,7 +9,13 @@ import {
     IModelsSerializer,
 } from '../JsonaTypes';
 
-import {createIncludeNamesTree} from '../utils';
+import {
+    checkIsPrototypeSetterKey,
+    checkIsSafeIncludeName,
+    createIncludeNamesTree,
+    createLookupObject,
+    getOwnProperty,
+} from '../utils';
 
 export class ModelsSerializer implements IModelsSerializer {
 
@@ -33,7 +39,7 @@ export class ModelsSerializer implements IModelsSerializer {
 
     setIncludeNames(includeNames: TJsonaDenormalizedIncludeNames | TJsonaNormalizedIncludeNamesTree) {
         if (Array.isArray(includeNames)) {
-            const includeNamesTree = {};
+            const includeNamesTree = createLookupObject<TJsonaNormalizedIncludeNamesTree | null>();
             includeNames.forEach((namesChain) => {
                 createIncludeNamesTree(namesChain, includeNamesTree);
             });
@@ -53,7 +59,8 @@ export class ModelsSerializer implements IModelsSerializer {
         }
 
         const body: TJsonApiBody = {};
-        const uniqueIncluded: TJsonaUniqueIncluded = {};
+        // Keyed by type + id from the models: no prototype, so "__pro" + "to__" is an ordinary key.
+        const uniqueIncluded: TJsonaUniqueIncluded = createLookupObject<TJsonApiData>();
 
         if (stuff && Array.isArray(stuff)) {
             const collectionLength = stuff.length;
@@ -135,6 +142,10 @@ export class ModelsSerializer implements IModelsSerializer {
         const relationships = {};
 
         Object.keys(relations).forEach((k) => {
+            if (checkIsPrototypeSetterKey(k)) {
+                return;
+            }
+
             const relation = relations[k];
 
             if (Array.isArray(relation)) {
@@ -183,7 +194,7 @@ export class ModelsSerializer implements IModelsSerializer {
     buildIncludedByModel(
       model: TJsonaModel,
       includeTree: TJsonaNormalizedIncludeNamesTree,
-      builtIncluded: TJsonaUniqueIncluded = {}
+      builtIncluded: TJsonaUniqueIncluded = createLookupObject<TJsonApiData>()
     ): void {
         if (!includeTree || !Object.keys(includeTree).length) {
             return;
@@ -194,7 +205,8 @@ export class ModelsSerializer implements IModelsSerializer {
             return;
         }
 
-        const includeNames = Object.keys(includeTree);
+        // The tree may come from the caller as an object: prototype-related names are never followed.
+        const includeNames = Object.keys(includeTree).filter(checkIsSafeIncludeName);
         const includeNamesLength = includeNames.length;
 
         for (let i = 0; i < includeNamesLength; i++) {
@@ -207,10 +219,10 @@ export class ModelsSerializer implements IModelsSerializer {
 
                     for (let r = 0; r < relationModelsLength; r++) {
                         const relationModel: TJsonaModel = relation[r];
-                        this.buildIncludedItem(relationModel, includeTree[currentRelationName], builtIncluded);
+                        this.buildIncludedItem(relationModel, getOwnProperty(includeTree, currentRelationName), builtIncluded);
                     }
                 } else {
-                    this.buildIncludedItem(relation, includeTree[currentRelationName], builtIncluded);
+                    this.buildIncludedItem(relation, getOwnProperty(includeTree, currentRelationName), builtIncluded);
                 }
             }
         }

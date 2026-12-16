@@ -12,7 +12,7 @@ import {
     TDeserializeOptions
 } from './JsonaTypes';
 
-import {jsonParse} from './utils';
+import {getOwnProperty, jsonParse} from './utils';
 import ModelsSerializer from './builders/ModelsSerializer';
 import JsonDeserializer from './builders/JsonDeserializer';
 import ReduxObjectDenormalizer from './builders/ReduxObjectDenormalizer';
@@ -124,7 +124,7 @@ class Jsona {
             throw new Error('Jsona can not denormalize ReduxObject, entityType is not passed');
         }
 
-        if (!reduxObject[entityType]) {
+        if (!getOwnProperty(reduxObject, entityType)) {
             return null;
         }
 

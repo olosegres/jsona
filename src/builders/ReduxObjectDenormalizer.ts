@@ -8,6 +8,7 @@ import {
     TJsonApiRelationships,
     TJsonApiRelationshipData
 } from '../JsonaTypes';
+import { checkIsPrototypeSetterKey, createLookupObject, getOwnProperty } from '../utils';
 
 class ReduxObjectDenormalizer implements IJsonaModelBuilder {
 
@@ -16,7 +17,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
     protected entityType: string;
     protected ids?: string | Array<string>;
     protected returnBuilderInRelations: boolean;
-    protected cachedModels = {};
+    protected cachedModels = createLookupObject<TJsonaModel>();
 
     constructor(propertiesMapper) {
         this.setPropertiesMapper(propertiesMapper);
@@ -52,14 +53,16 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
             throw new Error('ReduxObjectDenormalizer cannot build, entityType is not set');
         }
 
-        if (!reduxObject[entityType]) {
+        const entities = getOwnProperty(reduxObject, entityType);
+
+        if (!entities) {
             return null;
         }
 
         let {ids} = this;
 
         if (!ids) {
-            ids = Object.keys(reduxObject[entityType]);
+            ids = Object.keys(entities);
         }
 
         if (Array.isArray(ids)) {
@@ -86,11 +89,8 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
     buildModel(type: string, id: string | number): null | TJsonaModel {
         const {reduxObject} = this;
 
-        if (!reduxObject[type]) {
-            return null;
-        }
-
-        const reduxObjectModel: TReduxObjectModel = reduxObject[type][id];
+        // type and id come from the input's relationships: own properties only, never inherited members.
+        const reduxObjectModel: TReduxObjectModel = getOwnProperty(getOwnProperty(reduxObject, type), id);
 
         if (!reduxObjectModel) {
             return null;
@@ -128,7 +128,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
         if (!reduxObjectRelationships) {
             return null;
         }
-        const relationNames = Object.keys(reduxObjectRelationships);
+        const relationNames = Object.keys(reduxObjectRelationships).filter((name) => !checkIsPrototypeSetterKey(name));
 
         if (!relationNames.length) {
             return null;

@@ -12,6 +12,7 @@ import {
     RELATIONSHIP_NAMES_PROP,
 } from './simplePropertyMappers';
 import {
+    checkIsPrototypeSetterKey,
     isPlainObject
 } from './utils';
 
@@ -79,7 +80,9 @@ export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IMod
             const converted = {};
             Object.entries(stuff).forEach(([propName, value]) => {
                 const kebabName = this.convertFromCamelCaseString(propName);
-                converted[kebabName] = this.convertFromCamelCase(value);
+                if (!checkIsPrototypeSetterKey(kebabName)) {
+                    converted[kebabName] = this.convertFromCamelCase(value);
+                }
             })
             return converted;
         }
@@ -156,7 +159,7 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
         // then change relationship names case if needed
         model[RELATIONSHIP_NAMES_PROP].forEach((kebabName, i) => {
             const camelName = this.convertToCamelCaseString(kebabName);
-            if (camelName !== kebabName) {
+            if (camelName !== kebabName && !checkIsPrototypeSetterKey(camelName)) {
                 model[camelName] = model[kebabName];
                 delete model[kebabName];
                 model[RELATIONSHIP_NAMES_PROP][i] = camelName;
@@ -173,7 +176,10 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
             const converted = {};
             Object.entries(stuff).forEach(([propName, value]) => {
                 const camelName = this.convertToCamelCaseString(propName);
-                converted[camelName] = this.convertToCamelCase(value);
+                // "__proto__" from parsed JSON: assigned, it would replace the converted object's prototype.
+                if (!checkIsPrototypeSetterKey(camelName)) {
+                    converted[camelName] = this.convertToCamelCase(value);
+                }
             });
             return converted;
         }

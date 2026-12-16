@@ -150,6 +150,8 @@ console.log(newJson); // will output:
 }*/
 ```
 
+Keys that lead to a JavaScript prototype are never followed or copied: an `includeNames` path with a `__proto__`, `constructor` or `prototype` step is ignored, and a `__proto__` member name (never valid in JSON:API) in a body, model or redux object is dropped. Earlier versions (1.0.0–1.14.1) let such keys pollute `Object.prototype` through `includeNames` (issue #72): update to 1.14.2 or later.
+
 #### denormalizeReduxObject - creates simplified object(s) from reduxObject
 "reduxObject" - result object of [json-api-normalizer](https://github.com/yury-dymov/json-api-normalizer)
 
