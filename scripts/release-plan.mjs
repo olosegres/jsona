@@ -2,7 +2,7 @@
 // Decides what the release workflow (.github/workflows/publish.yml) releases: the version, whether package.json must be bumped,
 // the notes. Pure logic in `planRelease`; `collectReleaseFacts` reads git, `readRegistry` the npm registry; the CLI ties them up.
 //
-// Policy (README § Releases):
+// Policy (DEVELOPMENT.md § Releases):
 //   - the last release is npm's `latest`; its tag `v<latest>` must be on master, else every run stops (an unfinished release);
 //   - nothing in the shipped paths (shippedPaths) differs from that tag → no release (unless `force`, then a patch), whatever the
 //     commits since say;
@@ -64,7 +64,7 @@ function getHighestLevel(levels) {
 function getRecoverySteps(latestVersion) {
     return (
         `Finish the release of ${latestVersion} first: re-run the failed jobs of its release run (the run is linked from the ` +
-        `version's provenance on npmjs.com), or by hand (README § Releases, "When a release did not finish").`
+        `version's provenance on npmjs.com), or by hand (DEVELOPMENT.md § When a release did not finish).`
     );
 }
 
@@ -207,7 +207,7 @@ export function verifyExistingTag({ cwd, tag, runSha, needsBump, masterRef = 'or
     }
     const tagged = tagCommit.output;
     const fail = (reason) => {
-        throw new Error(`${tag} on GitHub points at ${tagged}, which ${reason}. Finish by hand: README § Releases.`);
+        throw new Error(`${tag} on GitHub points at ${tagged}, which ${reason}. Finish by hand: DEVELOPMENT.md § Releases.`);
     };
     if (needsBump) {
         const parents = runGit(cwd, ['rev-list', '--parents', '-n', '1', tagged]).split(' ').slice(1);
