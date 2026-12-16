@@ -12,7 +12,7 @@ import {
     TDeserializeOptions
 } from './JsonaTypes';
 
-import {getOwnProperty, jsonParse} from './utils';
+import {checkIsRecord, getOwnProperty, jsonParse} from './utils';
 import ModelsSerializer from './builders/ModelsSerializer';
 import JsonDeserializer from './builders/JsonDeserializer';
 import ReduxObjectDenormalizer from './builders/ReduxObjectDenormalizer';
@@ -93,11 +93,13 @@ class Jsona {
         const deserializeCache = new this.DeserializeCache();
         const modelBuilder = new this.JsonDeserializer(this.jsonPropertiesMapper, deserializeCache, options);
 
-        if (typeof body === 'string') {
-            modelBuilder.setJsonParsedObject(jsonParse(body));
-        } else {
-            modelBuilder.setJsonParsedObject(body);
+        const parsedBody = typeof body === 'string' ? jsonParse(body) : body;
+
+        if (!checkIsRecord(parsedBody)) {
+            throw new Error('Jsona can not deserialize, body is not a JSON:API document');
         }
+
+        modelBuilder.setJsonParsedObject(parsedBody);
 
         return modelBuilder.build();
     }

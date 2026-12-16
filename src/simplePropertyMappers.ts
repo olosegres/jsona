@@ -27,10 +27,10 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
             exceptProps.push(...model[RELATIONSHIP_NAMES_PROP]);
 
         } else if (model[RELATIONSHIP_NAMES_PROP]) {
+            // its value is never logged: it may be anything, personal data included
             console.warn(
                 `Can't getAttributes correctly, '${RELATIONSHIP_NAMES_PROP}' property of ${model.type}-${model.id} model
-                isn't array of relationship names`,
-                model[RELATIONSHIP_NAMES_PROP]
+                isn't array of relationship names`
             );
         }
 
@@ -53,8 +53,7 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
             console.warn(
                 `Can't getRelationships correctly,
                 '${RELATIONSHIP_NAMES_PROP}' property of ${model.type}-${model.id} model
-                isn't array of relationship names`,
-                model[RELATIONSHIP_NAMES_PROP]
+                isn't array of relationship names`
             );
             return;
         }

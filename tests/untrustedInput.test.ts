@@ -3,7 +3,7 @@
  * to the JSON:API rules for `type` and `id`, to unambiguous `type` + `id` keys, and to errors and logs that carry no input data.
  * Prototype keys (`__proto__`, `constructor`) are covered in prototypePollution.test.ts.
  */
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import { expect } from 'chai';
 import Jsona, { JsonPropertiesMapper, SwitchCaseJsonMapper } from '../src';
 import { DeserializeCache } from '../src/cache';
@@ -300,5 +300,77 @@ describe('type + id keys never collide', () => {
 
         expect(model.a.n).to.equal(1);
         expect(model.b.n).to.equal(2);
+    });
+});
+
+describe('invalid bodies fail loudly, and logs carry no input data', () => {
+    let logged: unknown[][];
+    const originalWarn = console.warn;
+    const originalError = console.error;
+
+    beforeEach(() => {
+        logged = [];
+        console.warn = (...args: unknown[]) => { logged.push(args); };
+        console.error = (...args: unknown[]) => { logged.push(args); };
+    });
+
+    afterEach(() => {
+        console.warn = originalWarn;
+        console.error = originalError;
+    });
+
+    it('throws on a body that is not valid JSON, without echoing the body or logging it', () => {
+        let thrown: unknown;
+        try {
+            new Jsona().deserialize('{"password":hunter2-secret}');
+        } catch (e) {
+            thrown = e;
+        }
+
+        expect(thrown).to.be.instanceOf(Error);
+        expect((thrown as Error).message).to.match(deserializeErrorPattern);
+        expect((thrown as Error).message).to.not.include('hunter2');
+        expect(logged).to.deep.equal([]);
+    });
+
+    for (const body of ['null', '5', '"text"', '[]', '[{"type":"a","id":"1"}]']) {
+        it(`throws a clear error on the body ${body}, which is not a JSON:API document`, () => {
+            expect(() => new Jsona().deserialize(body)).to.throw(Error, deserializeErrorPattern);
+        });
+    }
+
+    it('throws a clear error when an array is passed as the parsed body', () => {
+        expect(() => new Jsona().deserialize([] as never)).to.throw(Error, deserializeErrorPattern);
+    });
+
+    it('still returns undefined for an empty document and for null data', () => {
+        expect(new Jsona().deserialize('{"data":null}')).to.equal(undefined);
+        expect(new Jsona().deserialize({})).to.equal(undefined);
+    });
+
+    const secret = 'card-4111-secret';
+    const checkLogsHaveNoSecret = () => {
+        expect(JSON.stringify(logged.map((args) => args.map(String)))).to.not.include(secret);
+        expect(logged.flat().some((arg) => typeof arg === 'object' && arg !== null)).to.equal(false);
+    };
+
+    it('does not log the model when it has no type', () => {
+        expect(() => new Jsona().serialize({ stuff: { id: '1', card: secret } })).to.throw(Error);
+        checkLogsHaveNoSecret();
+    });
+
+    it('does not log a related model that has no type', () => {
+        new Jsona().serialize({
+            stuff: { type: 'order', id: '1', buyer: { id: '2', card: secret }, items: [{ id: '3', card: secret }], relationshipNames: ['buyer', 'items'] },
+            includeNames: ['buyer'],
+        });
+        expect(logged.length).to.be.above(0);
+        checkLogsHaveNoSecret();
+    });
+
+    it('does not log the value of a broken relationshipNames', () => {
+        new Jsona().serialize({ stuff: { type: 'order', id: '1', relationshipNames: secret } });
+        expect(logged.length).to.be.above(0);
+        checkLogsHaveNoSecret();
     });
 });

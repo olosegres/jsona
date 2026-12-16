@@ -110,7 +110,6 @@ export class ModelsSerializer implements IModelsSerializer {
         };
 
         if (typeof data.type !== 'string' || !data.type) {
-            console.warn('ModelsSerializer cannot buildDataByModel, type is not set or incorrect', model);
             throw new Error('ModelsSerializer cannot buildDataByModel, type is not set or incorrect');
         }
 
@@ -158,11 +157,8 @@ export class ModelsSerializer implements IModelsSerializer {
                     if (checkIsValidResourceType(relationshipDataItem.type)) {
                         relationshipData.push(relationshipDataItem);
                     } else {
-                        console.error(
-                          `Can't create data item for relationship ${k},
-                            it doesn't have 'id' or 'type', it was skipped`,
-                          relationItem
-                        );
+                        // the model itself is never logged: it may hold personal data
+                        console.error(`Can't create data item for relationship ${k}, it doesn't have 'type', it was skipped`);
                     }
                 }
 
@@ -177,10 +173,7 @@ export class ModelsSerializer implements IModelsSerializer {
                         data: item
                     };
                 } else {
-                    console.error(
-                      `Can't create data for relationship ${k}, it doesn't have 'type', it was skipped`,
-                      relation
-                    );
+                    console.error(`Can't create data for relationship ${k}, it doesn't have 'type', it was skipped`);
                 }
             } else {
                 relationships[k] = {
@@ -239,7 +232,7 @@ export class ModelsSerializer implements IModelsSerializer {
         const type = this.propertiesMapper.getType(relationModel);
 
         if (!checkIsValidResourceType(type)) {
-            console.error(`Can't include a related model, it doesn't have 'type', it was skipped`, relationModel);
+            console.error(`Can't include a related model, it doesn't have 'type', it was skipped`);
             return;
         }
 

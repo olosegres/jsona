@@ -10,6 +10,7 @@ import {
 } from '../JsonaTypes';
 import {
     checkIsPrototypeSetterKey,
+    checkIsRecord,
     checkIsReservedMemberName,
     checkIsValidResourceId,
     checkIsValidResourceType,
@@ -51,12 +52,9 @@ const countResourceWork = (data: TJsonApiData): number => {
     return work;
 };
 
-/** A non-null object that is not an array: the only shape a resource object or a resource identifier object may have. */
-const checkIsObject = (value: unknown): boolean => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-
 /** Throws unless the value is a resource object or a resource identifier object with a valid `type` and `id`; the error names no input. */
 const assertResourceShape = (value: unknown): void => {
-    if (!checkIsObject(value)) {
+    if (!checkIsRecord(value)) {
         throw new Error('Jsona can not deserialize, a resource or a resource linkage is not an object');
     }
 
@@ -320,7 +318,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
             const items = Array.isArray(data) ? data : [data];
 
             for (const item of items) {
-                if (checkIsObject(item)) {
+                if (checkIsRecord(item)) {
                     this.dataInObject[createResourceKey(item.type, item.id)] = item;
                 }
             }
@@ -337,7 +335,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
             if (Array.isArray(included)) {
                 for (const item of included) {
-                    if (checkIsObject(item)) {
+                    if (checkIsRecord(item)) {
                         this.includedInObject[createResourceKey(item.type, item.id)] = item;
                     }
                 }

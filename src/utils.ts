@@ -124,17 +124,21 @@ export function createIncludeNamesTree(
     });
 }
 
-export function jsonParse(stringified: string): Object {
-    let parsed;
-
+/**
+ * Parses a body. Invalid JSON throws an error of its own that quotes nothing from the body: the SyntaxError's message carries a
+ * fragment of the input (a password, a token), and logging it or returning an empty result would hide that the body was broken.
+ */
+export function jsonParse(stringified: string): unknown {
     try {
-        parsed = JSON.parse(stringified);
-    } catch (e) {
-        parsed = {};
-        console.warn(e);
+        return JSON.parse(stringified);
+    } catch {
+        throw new Error('Jsona can not deserialize, body is not valid JSON');
     }
+}
 
-    return parsed;
+/** A non-null object that is not an array: the only shape a JSON:API document, resource object or resource identifier may have. */
+export function checkIsRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** A plain record: its prototype is Object.prototype or none. Decided by the real prototype, never by a `constructor` field. */

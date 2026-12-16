@@ -82,10 +82,13 @@ console.log(town); // will output:
 ```
 
 `deserialize` is safe to call on request bodies from clients. It throws an `Error` (its message starts with `Jsona can not deserialize` and quotes nothing from the body) when:
+- the body is a string that is not valid JSON, or the body is not a JSON object (`null`, a number, an array). A document with `"data": null` or without `data` still returns `undefined`;
 - a resource or a resource linkage is not an object, its `type` is not a non-empty string, or its `id` is not a string or a number (an absent or `null` id is fine);
 - the body links the same resources with so many different linkage `meta` that the models would cost far more than the body itself.
 
 Attributes and relationships named `type` or `id` (reserved by the JSON:API specification) are ignored, so they never overwrite the resource's own `type` and `id`; an attribute named `relationshipNames` is ignored as well. Two linkages to the same resource object without an `id` get the same model.
+
+Neither `deserialize` nor `serialize` writes models or body fragments to the console: a model without `type` is reported by its relationship name only.
 
 #### serialize - creates json from simplified object(s)
 ```javascript
