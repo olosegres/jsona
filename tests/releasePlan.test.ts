@@ -107,7 +107,7 @@ describe('release plan', () => {
     });
 
     it('classifies hyphenated and footer breaking changes', () => {
-        expect(classifyCommit({ subject: 'ui-fix(OVR-1)!: x' })).to.equal('major');
+        expect(classifyCommit({ subject: 'ui-fix(PROJ-1)!: x' })).to.equal('major');
         expect(classifyCommit({ subject: 'fix: a', body: 'BREAKING CHANGE: b' })).to.equal('major');
         expect(classifyCommit({ subject: 'feat: a' })).to.equal('minor');
         expect(classifyCommit({ subject: 'perf-fix: a' })).to.equal('patch');
