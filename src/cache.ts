@@ -5,16 +5,13 @@ import { createLookupObject, createResourceKey } from './utils';
 
 
 export function jsonStringify(json: TAnyKeyValueObject): string {
-    let stringified;
-
     try {
-        stringified = JSON.stringify(json);
-    } catch (e) {
-        stringified = '';
-        console.warn(e);
+        const encoded = JSON.stringify(json);
+        if (encoded !== undefined) return encoded;
+    } catch {
+        // A caller's toJSON error can contain private data.
     }
-
-    return stringified;
+    throw new Error('Jsona can not deserialize, meta is not serializable');
 }
 
 export class DeserializeCache implements IDeserializeCache {

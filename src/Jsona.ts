@@ -12,7 +12,7 @@ import {
     TDeserializeOptions
 } from './JsonaTypes';
 
-import {checkIsRecord, getOwnProperty, jsonParse} from './utils';
+import {checkIsRecord, checkIsValidResourceId, checkIsValidResourceType, jsonParse} from './utils';
 import ModelsSerializer from './builders/ModelsSerializer';
 import JsonDeserializer from './builders/JsonDeserializer';
 import ReduxObjectDenormalizer from './builders/ReduxObjectDenormalizer';
@@ -122,12 +122,11 @@ class Jsona {
         if (!reduxObject) {
             throw new Error('Jsona can not denormalize ReduxObject, incorrect reduxObject passed');
         }
-        if (!entityType) {
-            throw new Error('Jsona can not denormalize ReduxObject, entityType is not passed');
+        if (!checkIsValidResourceType(entityType)) {
+            throw new Error('Jsona can not denormalize ReduxObject, entityType must be a non-empty string');
         }
-
-        if (!getOwnProperty(reduxObject, entityType)) {
-            return null;
+        if (!Array.isArray(entityIds) && !checkIsValidResourceId(entityIds)) {
+            throw new Error('Jsona can not denormalize ReduxObject, invalid entity id');
         }
 
         const modelBuilder = new ReduxObjectDenormalizer(this.jsonPropertiesMapper);

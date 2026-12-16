@@ -10,8 +10,10 @@ import {
 } from '../JsonaTypes';
 import {
     checkIsPrototypeSetterKey,
+    checkIsRecord,
     checkIsReservedMemberName,
     checkIsValidResourceId,
+    checkIsValidResourceType,
     createLookupObject,
     createResourceKey,
     getOwnProperty,
@@ -57,7 +59,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
             throw new Error('ReduxObjectDenormalizer cannot build, propertiesMapper is not set');
         } else if (!reduxObject || typeof reduxObject !== 'object') {
             throw new Error('ReduxObjectDenormalizer cannot build, reduxObject is not set');
-        } else if (!entityType) {
+        } else if (!checkIsValidResourceType(entityType)) {
             throw new Error('ReduxObjectDenormalizer cannot build, entityType is not set');
         }
 
@@ -96,6 +98,10 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
 
     buildModel(type: string, id: string | number): null | TJsonaModel {
         const {reduxObject} = this;
+
+        if (!checkIsValidResourceType(type) || !checkIsValidResourceId(id)) {
+            throw new Error('Jsona can not denormalize ReduxObject, invalid entity type or id');
+        }
 
         // type and id come from the input's relationships: own properties only, never inherited members.
         const reduxObjectModel: TReduxObjectModel = getOwnProperty(getOwnProperty(reduxObject, type), id);
@@ -152,7 +158,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
         relationNames.forEach((relationName) => {
             const relation = reduxObjectRelationships[relationName];
 
-            if (relation && relation.data) {
+            if (relation && relation.data != null) {
                 if (this.returnBuilderInRelations) {
                     relations[relationName] = this.buildRelationModels.bind(this, relation.data);
                 } else {
@@ -179,20 +185,15 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
         data: TJsonApiRelationshipData | Array<TJsonApiRelationshipData>
     ): null | TJsonaModel | Array<TJsonaModel> {
 
-        if (Array.isArray(data)) {
-            const relationModels = [];
-
-            data.forEach((dataItem) => {
-                const model = this.buildModel(dataItem.type, dataItem.id);
-                relationModels.push(model || dataItem);
-            });
-
-            return relationModels;
-        } else if (data.id && data.type) {
-            return this.buildModel(data.type, data.id) || data;
-        }
-
-        return null;
+        const resolve = (item: TJsonApiRelationshipData) => {
+            if (!checkIsRecord(item) || item.id == null) {
+                throw new Error('Jsona can not denormalize ReduxObject, invalid relationship identifier');
+            }
+            return this.buildModel(item.type, item.id) || item;
+        };
+        if (Array.isArray(data)) return data.map(resolve);
+        if (checkIsRecord(data) && data.id === undefined && data.type === undefined) return null;
+        return resolve(data);
     }
 }
 

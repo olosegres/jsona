@@ -81,14 +81,15 @@ console.log(town); // will output:
 } */
 ```
 
-`deserialize` is safe to call on request bodies from clients. It throws an `Error` (its message starts with `Jsona can not deserialize` and quotes nothing from the body) when:
+`deserialize` checks resource identifiers and limits repeated model construction. It is not a full JSON:API validator. The following errors start with `Jsona can not deserialize` and omit the offending values:
 - the body is a string that is not valid JSON, or the body is not a JSON object (`null`, a number, an array). A document with `"data": null` or without `data` still returns `undefined`;
-- a resource or a resource linkage is not an object, its `type` is not a non-empty string, or its `id` is not a string or a number (an absent or `null` id is fine);
-- the body links the same resources with so many different linkage `meta` that the models would cost far more than the body itself.
+- a resource or linkage has a non-object value, a missing or empty `type`, a non-string `type`, or an `id` other than a string or number (absent and `null` ids are accepted). Null entries in resource and linkage arrays are skipped for compatibility;
+- `included` is present and non-null but not an array, or a resource's `attributes`, `relationships` or `meta` is present but not an object. Metadata that fails serialization for a cache key also raises an error;
+- repeated models exceed the work budget. This includes copying relationships, converting nested attributes and, with `camelizeMeta`, converting resource metadata even on otherwise empty resources.
 
-Attributes and relationships named `type` or `id` (reserved by the JSON:API specification) are ignored, so they never overwrite the resource's own `type` and `id`; an attribute named `relationshipNames` is ignored as well. Two linkages to the same resource object without an `id` get the same model.
+Jsona ignores attributes and relationships named `type` or `id`, which JSON:API reserves. Both built-in mappers also drop an attribute or relationship named `relationshipNames`: JSON:API allows that name, but Jsona uses it to list relationships. With case conversion enabled, `SwitchCaseJsonMapper` drops an attribute such as `relationship-names` that converts to `relationshipNames`, but keeps a relationship named `relationship-names` under its original name.
 
-Neither `deserialize` nor `serialize` writes models or body fragments to the console: a model without `type` is reported by its relationship name only.
+Limit input size and nesting separately. Deep acyclic graphs and deeply nested case conversions can exhaust the call stack. Custom mappers and caches can do additional work. Built-in diagnostics omit whole models and JSON parser excerpts, but may include relationship names or a resource's `type` and `id`.
 
 #### serialize - creates json from simplified object(s)
 ```javascript
@@ -204,7 +205,7 @@ Also, there is built-in [switchCasePropertyMappers](src/switchCasePropertyMapper
 
 #### Cache
 For faster creation of simplified objects from json, it uses a cache for already processed json-entity, see [DeserializeCache](src/cache.ts) that uses by default.
-Whatever the cache does, the deserializer itself never builds a second model of the same resource object for the same linkage `meta`, so a custom cache cannot reopen exponential work on crafted bodies.
+For a resource object with `attributes` or `relationships`, the deserializer memoizes related models by linkage `meta` before following links, even on cache misses. With the default cache and a truthy `id`, the primary model is separate from the related model. For absent, null, zero or empty-string ids, a link without metadata can reuse the primary model itself. Resources with neither `attributes` nor `relationships` get fresh models per linkage by default.
 It possible to provide your own [IDeserializeCache](src/JsonaTypes.ts) manager:
 ```javascript
 import Jsona from 'jsona';

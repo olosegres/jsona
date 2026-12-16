@@ -1,22 +1,25 @@
 /**
- * Bodies a server deserializes from its clients are untrusted: these tests hold the deserializer to work proportional to the body,
- * to the JSON:API rules for `type` and `id`, to unambiguous `type` + `id` keys, and to errors and logs that carry no input data.
+ * Untrusted bodies: bound repeated mapping, validate identifiers, avoid ambiguous keys,
+ * and keep whole models and parser excerpts out of diagnostics.
  * Prototype keys (`__proto__`, `constructor`) are covered in prototypePollution.test.ts.
  */
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { expect } from 'chai';
 import Jsona, { JsonPropertiesMapper, SwitchCaseJsonMapper } from '../src';
 import { DeserializeCache } from '../src/cache';
+import JsonDeserializer from '../src/builders/JsonDeserializer';
 import type { TJsonaModel, TJsonApiData } from '../src/JsonaTypes';
 
 const deserializeErrorPattern = /^Jsona can not deserialize/;
 
 /** The default mapper, counting the models it creates: a structural measure of the work, steady under any machine load. */
 class CountingJsonMapper extends JsonPropertiesMapper {
+    constructor(private limit = Infinity) { super(); }
     createdModels = 0;
 
     createModel(type: string): TJsonaModel {
         this.createdModels += 1;
+        if (this.createdModels > this.limit) throw new Error('model limit exceeded');
         return super.createModel(type);
     }
 }
@@ -47,12 +50,14 @@ describe('deserialize: work stays proportional to the body', () => {
             expect(model.left.left.level).to.equal(2);
         });
 
-        it(`deserializes a 30-level doubling body ${label} (a few KB) at once`, () => {
+        it(`builds only 31 models for a serialized 30-level doubling body ${label}`, () => {
             const body = JSON.stringify(createDoublingChain(30, id));
             expect(body.length).to.be.below(6000);
-            const startedAt = Date.now();
-            new Jsona().deserialize(body);
-            expect(Date.now() - startedAt).to.be.below(1000);
+            const mapper = new CountingJsonMapper(31);
+            const model = new Jsona({ jsonPropertiesMapper: mapper }).deserialize(body) as TJsonaModel;
+            expect(mapper.createdModels).to.equal(31);
+            expect(model.left).to.equal(model.right);
+            expect(model.left.left.level).to.equal(2);
         });
 
         it(`resolves an entity ${label} that links itself`, () => {
@@ -197,7 +202,7 @@ describe('deserialize: type and id follow JSON:API', () => {
                     expect(() => deserialize(body)).to.throw(Error, deserializeErrorPattern);
                 });
 
-                it(`rejects ${label} as the id of an included resource`, () => {
+                it(`rejects ${label} as a linkage id inside an included resource`, () => {
                     const body = {
                         data: { type: 'comment', id: '1', relationships: { author: { data: { type: 'person', id: '2' } } } },
                         included: [{ type: 'person', id: '2', attributes: { name: 'A' }, relationships: { team: { data: { type: 'team', id } } } }],
@@ -248,6 +253,108 @@ describe('deserialize: type and id follow JSON:API', () => {
             expect(() => new Jsona().denormalizeReduxObject({ reduxObject, entityType: 'comment', entityIds: '5' })).to.throw(Error, /^Jsona can not denormalize/);
         });
     });
+});
+
+describe('repeated mapping and model identity', () => {
+    // Leave only 16 units so an accounting regression cannot allocate a large graph in the test.
+    class AlmostSpent extends JsonDeserializer {
+        protected repeatedModelsWork = 1000000 - 16;
+    }
+    const item = { type: 'item', id: '1' };
+    const list = (payload: object, distinct = true) => ({
+        data: { type: 'list', id: '1', relationships: { items: { data: [item, distinct ? { ...item, meta: { n: 1 } } : item] } } },
+        included: [{ ...item, ...payload }],
+    });
+    const nested = { outer: { values: Array(32).fill(0) } };
+    it('charges for every array slot even when null entries are skipped', () => {
+        const body = list({ relationships: { tags: { data: Array(32).fill(null) } } });
+        expect(() => new Jsona({ JsonDeserializer: AlmostSpent }).deserialize(body)).to.throw(Error, deserializeErrorPattern);
+    });
+    for (const [label, payload, distinct] of [
+        ['empty arrays', { relationships: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`r${i}`, { data: [] }])) }, true],
+        ['nested attributes', { attributes: nested }, true],
+        ['converted key text', { attributes: { ['long-name'.repeat(10)]: 1 } }, true],
+        ['nested meta', { attributes: {}, meta: nested }, true],
+        ['meta without attributes or relationships', { meta: nested }, false],
+        ['nested linkage keys', { relationships: { tag: { data: { type: 'tag', id: 'x'.repeat(64) } } } }, true],
+    ] as const) {
+        it(`charges for ${label} before mapping another copy`, () => {
+            const jsona = new Jsona({ JsonDeserializer: AlmostSpent, jsonPropertiesMapper: new SwitchCaseJsonMapper({ camelizeMeta: true }) });
+            expect(() => jsona.deserialize(list(payload, distinct))).to.throw(Error, /repeated models exceed the work limit/);
+        });
+    }
+    it('does not charge for nested values passed through by reference', () => {
+        const model = new Jsona({ JsonDeserializer: AlmostSpent }).deserialize(list({ attributes: nested, meta: nested })) as TJsonaModel;
+        expect(model.items[0].outer).to.equal(model.items[1].outer);
+    });
+    for (const reverse of [false, true]) {
+        it(`keeps primary and related models independent (reverse=${reverse})`, () => {
+            const primary = { ...item, attributes: { label: 'original' }, relationships: { self: { data: item } } };
+            const data = [list({}, false).data, primary];
+            const models = new Jsona().deserialize({ data: reverse ? data.reverse() : data }) as TJsonaModel[];
+            const [root, target] = reverse ? models.reverse() : models;
+            const [first, second] = root.items;
+            first.label = 'edited';
+            expect(target.label).to.equal('original');
+            expect(first).to.equal(second);
+            expect(target.self).to.equal(first);
+            expect(first.self).to.equal(first);
+        });
+    }
+    it('keeps fresh models for resources with no attributes or relationships', () => {
+        const model = new Jsona().deserialize(list({}, false)) as TJsonaModel;
+        expect(model.items[0]).not.to.equal(model.items[1]);
+    });
+});
+
+describe('validation before lookup', () => {
+    const deserialize = (body: unknown) => new Jsona().deserialize(body as never);
+    const root = { type: 'root', id: '1' };
+    const linked = (data: unknown) => ({ ...root, relationships: { child: { data } } });
+    for (const field of ['attributes', 'relationships', 'meta']) {
+        it(`rejects invalid ${field} containers`, () => {
+            for (const value of ['abc', [], false]) {
+                expect(() => deserialize({ data: { ...root, [field]: value } })).to.throw(Error, deserializeErrorPattern);
+            }
+        });
+    }
+    for (const value of [false, 0, '']) {
+        it(`rejects ${JSON.stringify(value)} instead of skipping malformed data`, () => {
+            for (const data of [value, [value], linked(value), linked([value])]) {
+                expect(() => deserialize({ data })).to.throw(Error, /resource or a resource linkage is not an object$/);
+            }
+        });
+    }
+    for (const field of ['id', 'type']) {
+        it(`validates ${field} before coercion in either index and in unused included records`, () => {
+            const invalid = { ...root, [field]: { toString: 'private' } };
+            for (const body of [{ data: [linked(root), invalid] }, { data: linked(root), included: [invalid] }, { data: root, included: [invalid] }]) {
+                expect(() => deserialize(body)).to.throw(Error, new RegExp(`^Jsona can not deserialize, "${field}"`));
+            }
+        });
+    }
+    for (const mapper of [new JsonPropertiesMapper(), new SwitchCaseJsonMapper()]) {
+        const jsona = new Jsona({ jsonPropertiesMapper: mapper });
+        it(`${mapper.constructor.name}: validates Redux root keys`, () => {
+            for (const options of [{ entityType: { toString: false } }, { entityType: 'root', entityIds: { toString: false } }]) {
+                expect(() => jsona.denormalizeReduxObject({ reduxObject: { root: {} }, ...options } as never)).to.throw(Error, /^Jsona can not denormalize/);
+            }
+        });
+        for (const lazy of [false, true]) {
+            it(`${mapper.constructor.name}: rejects invalid Redux identifiers before resolution or fallback (lazy=${lazy})`, () => {
+                for (const target of [{}, { 1: { id: '1' } }]) {
+                    for (const invalid of [{ type: 'child', id: ['1'] }, { type: ['child'], id: '1' }, { type: '', id: '1' }, false]) {
+                        for (const data of [invalid, [invalid]]) {
+                            const reduxObject = { root: { 1: linked(data) }, child: target };
+                            expect(() => (jsona.denormalizeReduxObject({
+                                reduxObject: reduxObject as never, entityType: 'root', entityIds: '1', returnBuilderInRelations: lazy,
+                            }) as TJsonaModel).child).to.throw(Error, /^Jsona can not denormalize/);
+                        }
+                    }
+                }
+            });
+        }
+    }
 });
 
 describe('type + id keys never collide', () => {
@@ -326,7 +433,7 @@ describe('type + id keys never collide', () => {
     });
 });
 
-describe('invalid bodies fail loudly, and logs carry no input data', () => {
+describe('invalid bodies fail loudly without logging models or parser excerpts', () => {
     let logged: unknown[][];
     const originalWarn = console.warn;
     const originalError = console.error;
@@ -340,6 +447,17 @@ describe('invalid bodies fail loudly, and logs carry no input data', () => {
     afterEach(() => {
         console.warn = originalWarn;
         console.error = originalError;
+    });
+
+    it('rejects failed metadata keys without logging or falling back to an empty key', () => {
+        const root = { type: 'root', id: '1' };
+        for (const meta of [{ toJSON() { throw new Error('private'); } }, { toJSON: () => undefined }]) {
+            const linked = { ...root, relationships: { child: { data: { type: 'child', id: '2', meta } } } };
+            for (const data of [{ ...root, meta }, linked]) {
+                expect(() => new Jsona().deserialize({ data })).to.throw(Error, /^Jsona can not deserialize, meta is not serializable$/);
+            }
+        }
+        expect(logged).to.deep.equal([]);
     });
 
     it('throws on a body that is not valid JSON, without echoing the body or logging it', () => {

@@ -172,6 +172,9 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
         // then change the case of the relationships set just now; names listed in relationshipNames by anything else (an attribute
         // of the same name, say) are left alone
         const relationshipNames = model[RELATIONSHIP_NAMES_PROP];
+        // Avoid rescanning the entire list for every converted name on wide resources.
+        const positions = new Map<string, number>();
+        relationshipNames.forEach((name, index) => positions.set(name, index));
         Object.keys(relationships).filter(checkIsSafeKey).forEach((kebabName) => {
             const camelName = this.convertToCamelCaseString(kebabName);
             // "relationship-names" stays as is: renamed, it would replace the list of relationship names
@@ -180,9 +183,10 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
             }
             model[camelName] = model[kebabName];
             delete model[kebabName];
-            const nameIndex = relationshipNames.indexOf(kebabName);
-            if (nameIndex !== -1) {
+            const nameIndex = positions.get(kebabName);
+            if (nameIndex !== undefined) {
                 relationshipNames[nameIndex] = camelName;
+                positions.set(camelName, Math.min(nameIndex, positions.get(camelName) ?? nameIndex));
             }
         });
     }

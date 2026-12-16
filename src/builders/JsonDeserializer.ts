@@ -16,13 +16,15 @@ import {
     checkIsValidResourceType,
     createLookupObject,
     createResourceKey,
+    isPlainObject,
     omitReservedMembers,
 } from '../utils';
 import { jsonStringify } from '../cache';
+import { SwitchCaseJsonMapper } from '../switchCasePropertyMappers';
 
 /**
- * A resource object linked with different meta gets a model per meta. Those repeated models are allowed this much work (attributes
- * and linkages they copy): the larger of the floor and the factor times the work of all first models. m linkages with distinct meta
+ * Repeated models may copy fields, convert nested values and resolve linkages. Allow the larger
+ * of the floor and the factor times the work of all first models. m linkages with distinct meta
  * to one resource of width w would otherwise cost m × w, quadratic in the body: a few hundred KB exhaust the memory.
  */
 const REPEATED_MODELS_WORK_FLOOR = 1000000;
@@ -31,21 +33,44 @@ const REPEATED_MODELS_WORK_FACTOR = 10;
 /** A resource object already built at least once: its models by the meta of the linkage that reached it, and what one model costs. */
 type TBuiltResource = {
     work: number;
-    modelsByLinkageMeta: Map<string, TJsonaModel>;
+    modelsByLinkageMeta: Map<string | undefined, TJsonaModel>;
 };
 
-/** The attributes and linkages a model of this resource object copies, plus one for the model itself. */
-const countResourceWork = (data: TJsonApiData): number => {
+/** Match SwitchCase's traversal: strings are passed through, but property names are scanned and converted. */
+const countConversion = (value: unknown): number => {
     let work = 1;
-
-    if (data.attributes && typeof data.attributes === 'object') {
-        work += Object.keys(data.attributes).length;
+    if (Array.isArray(value)) {
+        for (const item of value) work += countConversion(item);
+    } else if (isPlainObject(value)) {
+        for (const key of Object.keys(value)) {
+            work += key.length + countConversion(value[key]);
+        }
     }
+    return work;
+};
 
-    if (data.relationships && typeof data.relationships === 'object') {
+/** Each repeated parent also repeats its children's lookups, even on cache hits. */
+const countResourceWork = (data: TJsonApiData, mapper: IJsonPropertiesMapper): number => {
+    const conversion = mapper instanceof SwitchCaseJsonMapper ? mapper : undefined;
+    let work = 1;
+    if (data.attributes) {
+        work += conversion?.camelizeAttributes ? countConversion(data.attributes) : Object.keys(data.attributes).length;
+    }
+    if (data.meta && conversion?.camelizeMeta) work += countConversion(data.meta);
+    if (data.relationships) {
         for (const name of Object.keys(data.relationships)) {
-            const linkage = data.relationships[name]?.data;
-            work += Array.isArray(linkage) ? linkage.length : 1;
+            work += 1 + (conversion?.camelizeRelationships ? name.length : 0);
+            const relation = data.relationships[name];
+            if (relation == null || checkIsPrototypeSetterKey(name) || checkIsReservedMemberName(name)) continue;
+            if (!checkIsRecord(relation)) throw new Error('Jsona can not deserialize, a relationship is not an object');
+            const linkage = relation.data;
+            if (Array.isArray(linkage)) work += linkage.length;
+            for (const item of Array.isArray(linkage) ? linkage : [linkage]) {
+                if (item == null) continue;
+                assertResourceShape(item);
+                work += item.type.length + (typeof item.id === 'string' ? item.id.length : 0);
+                if (item.meta) work += jsonStringify(item.meta).length;
+            }
         }
     }
 
@@ -67,6 +92,11 @@ const assertResourceShape = (value: unknown): void => {
     if (!checkIsValidResourceId(id)) {
         throw new Error('Jsona can not deserialize, "id" of a resource must be a string or a number');
     }
+    for (const name of ['attributes', 'relationships', 'meta']) {
+        if (value[name] !== undefined && !checkIsRecord(value[name])) {
+            throw new Error(`Jsona can not deserialize, "${name}" must be an object`);
+        }
+    }
 };
 
 export class JsonDeserializer implements IJsonaDeserializer {
@@ -77,10 +107,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
     protected dataInObject;
     protected preferNestedDataFromData = false;
     protected includedInObject;
-    /**
-     * Built resource objects by the object itself, whatever the cache keys them by (it skips those without `id`). One model per
-     * linkage meta: two linkages to the same resource reuse its model, and a resource that links itself gets its own model back.
-     */
+    /** Independent of cache hits: track work per resource and memoize models with members before descent. */
     protected builtResources = new WeakMap<TJsonApiData, TBuiltResource>();
     protected firstModelsWork = 0;
     protected repeatedModelsWork = 0;
@@ -114,12 +141,14 @@ export class JsonDeserializer implements IJsonaDeserializer {
         const {data} = this.body;
         let stuff;
 
+        // Validate even unreferenced included records before any model can be returned.
+        this.buildIncludedInObject();
         if (Array.isArray(data)) {
             stuff = [];
             const collectionLength = data.length;
 
             for (let i = 0; i < collectionLength; i++) {
-                if (data[i]) {
+                if (data[i] != null) {
                     const model = this.buildModelByData(data[i]);
 
                     if (model) {
@@ -127,7 +156,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
                     }
                 }
             }
-        } else if (data) {
+        } else if (data != null) {
             stuff = this.buildModelByData(data);
         }
 
@@ -143,17 +172,19 @@ export class JsonDeserializer implements IJsonaDeserializer {
             return cachedModel;
         }
 
-        // A resource without attributes and relationships builds nothing below it, so a fresh model per linkage costs nothing.
+        // Preserve the default cache's separate primary slot for cacheable ids. For uncached ids a
+        // back-edge without meta must still find the primary model. No JSON meta encodes as ''.
         const hasMembersToBuild = Boolean(data.attributes || data.relationships);
-        const linkageMetaKey = resourceIdObj?.meta ? jsonStringify(resourceIdObj.meta) : '';
-        let builtResource = hasMembersToBuild ? this.builtResources.get(data) : undefined;
+        const linkageMetaKey = !resourceIdObj && data.id ? undefined : resourceIdObj?.meta ? jsonStringify(resourceIdObj.meta) : '';
+        let builtResource = this.builtResources.get(data);
         const builtModel = builtResource?.modelsByLinkageMeta.get(linkageMetaKey);
 
         if (builtModel) {
             return builtModel;
         }
 
-        if (hasMembersToBuild) {
+        // Meta-only models stay fresh per linkage, but camelizing them still makes a deep copy.
+        if (hasMembersToBuild || (data.meta && this.pm instanceof SwitchCaseJsonMapper && this.pm.camelizeMeta)) {
             builtResource = builtResource ? this.countRepeatedModel(builtResource) : this.countFirstModel(data);
         }
 
@@ -161,7 +192,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
         // both should be done before this.pm.setRelationships(model, relationships): a relationship back to this resource finds it
         this.dc.handleModel(model, data, resourceIdObj);
-        builtResource?.modelsByLinkageMeta.set(linkageMetaKey, model);
+        if (hasMembersToBuild) builtResource.modelsByLinkageMeta.set(linkageMetaKey, model);
 
         if (model) {
             this.pm.setId(model, data.id);
@@ -193,7 +224,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
     }
 
     protected countFirstModel(data: TJsonApiData): TBuiltResource {
-        const builtResource: TBuiltResource = { work: countResourceWork(data), modelsByLinkageMeta: new Map() };
+        const builtResource: TBuiltResource = { work: countResourceWork(data, this.pm), modelsByLinkageMeta: new Map() };
         this.builtResources.set(data, builtResource);
         this.firstModelsWork += builtResource.work;
         return builtResource;
@@ -204,7 +235,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
         const allowedWork = Math.max(REPEATED_MODELS_WORK_FLOOR, REPEATED_MODELS_WORK_FACTOR * this.firstModelsWork);
 
         if (this.repeatedModelsWork > allowedWork) {
-            throw new Error('Jsona can not deserialize, the body links the same resources with too many different meta');
+            throw new Error('Jsona can not deserialize, repeated models exceed the work limit');
         }
 
         return builtResource;
@@ -234,7 +265,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
                     for (let i = 0; i < relationDataLength; i++) {
                         resourceIdObj = relation.data[i];
 
-                        if (!resourceIdObj) {
+                        if (resourceIdObj == null) {
                             continue;
                         }
 
@@ -248,7 +279,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
                             this.buildModelByData(dataItem, resourceIdObj)
                         );
                     }
-                } else if (relation.data) {
+                } else if (relation.data != null) {
                     assertResourceShape(relation.data);
                     let dataItem = this.buildDataFromIncludedOrData(relation.data.id, relation.data.type);
                     readyRelations[k] = this.buildModelByData(dataItem, relation.data);
@@ -318,7 +349,8 @@ export class JsonDeserializer implements IJsonaDeserializer {
             const items = Array.isArray(data) ? data : [data];
 
             for (const item of items) {
-                if (checkIsRecord(item)) {
+                if (item != null) {
+                    assertResourceShape(item);
                     this.dataInObject[createResourceKey(item.type, item.id)] = item;
                 }
             }
@@ -333,9 +365,13 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
             const { included } = this.body;
 
+            if (included != null && !Array.isArray(included)) {
+                throw new Error('Jsona can not deserialize, "included" must be an array');
+            }
             if (Array.isArray(included)) {
                 for (const item of included) {
-                    if (checkIsRecord(item)) {
+                    if (item != null) {
+                        assertResourceShape(item);
                         this.includedInObject[createResourceKey(item.type, item.id)] = item;
                     }
                 }
