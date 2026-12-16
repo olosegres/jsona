@@ -38,6 +38,38 @@ export function checkHasModelProperty(model: unknown, key: string): boolean {
     return false;
 }
 
+/** JSON:API reserves these names for the resource itself: no attribute or relationship may be named `type` or `id`. */
+const reservedMemberNames = ['type', 'id'];
+
+export function checkIsReservedMemberName(name: unknown): boolean {
+    return reservedMemberNames.indexOf(name as string) !== -1;
+}
+
+/**
+ * Attributes without `type` and `id`, which would otherwise overwrite the model's own (a body checked for id 5 would update id 999).
+ * The same object when it has neither, or when it is not an object at all.
+ */
+export function omitReservedMembers<T>(members: T): T {
+    if (!members || typeof members !== 'object' || !Object.keys(members).some(checkIsReservedMemberName)) {
+        return members;
+    }
+    // fromEntries defines own properties: a "__proto__" entry stays an ordinary key here and is dropped by the mapper later.
+    return Object.fromEntries(Object.entries(members).filter(([name]) => !checkIsReservedMemberName(name))) as T;
+}
+
+/** A resource's `type`: a non-empty string (JSON:API), so no mapper ever gets a number or an object to change the case of. */
+export function checkIsValidResourceType(type: unknown): type is string {
+    return typeof type === 'string' && type.length > 0;
+}
+
+/**
+ * A resource's `id`: a string, or a number as the library always accepted; absent (undefined or null) for a resource the client
+ * creates. Never an object or an array, which would reach the application's database queries as an operator (`{"$ne": null}`).
+ */
+export function checkIsValidResourceId(id: unknown): boolean {
+    return id === undefined || id === null || typeof id === 'string' || typeof id === 'number';
+}
+
 /** An object for lookups by keys that come from input: no prototype, so no key resolves to an inherited member. */
 export function createLookupObject<T = unknown>(): { [key: string]: T } {
     return Object.create(null);

@@ -81,6 +81,12 @@ console.log(town); // will output:
 } */
 ```
 
+`deserialize` is safe to call on request bodies from clients. It throws an `Error` (its message starts with `Jsona can not deserialize` and quotes nothing from the body) when:
+- a resource or a resource linkage is not an object, its `type` is not a non-empty string, or its `id` is not a string or a number (an absent or `null` id is fine);
+- the body links the same resources with so many different linkage `meta` that the models would cost far more than the body itself.
+
+Attributes and relationships named `type` or `id` (reserved by the JSON:API specification) are ignored, so they never overwrite the resource's own `type` and `id`; an attribute named `relationshipNames` is ignored as well. Two linkages to the same resource object without an `id` get the same model.
+
 #### serialize - creates json from simplified object(s)
 ```javascript
 const user = {
@@ -195,6 +201,7 @@ Also, there is built-in [switchCasePropertyMappers](src/switchCasePropertyMapper
 
 #### Cache
 For faster creation of simplified objects from json, it uses a cache for already processed json-entity, see [DeserializeCache](src/cache.ts) that uses by default.
+Whatever the cache does, the deserializer itself never builds a second model of the same resource object for the same linkage `meta`, so a custom cache cannot reopen exponential work on crafted bodies.
 It possible to provide your own [IDeserializeCache](src/JsonaTypes.ts) manager:
 ```javascript
 import Jsona from 'jsona';

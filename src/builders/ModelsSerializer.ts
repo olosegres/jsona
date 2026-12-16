@@ -11,13 +11,11 @@ import {
 
 import {
     checkIsPrototypeSetterKey,
+    checkIsValidResourceType,
     createIncludeNamesTree,
     createLookupObject,
     getOwnProperty,
 } from '../utils';
-
-/** A resource object's type must be a non-empty string: the object built for it always has the `type` key, so the key proves nothing. */
-const checkIsValidType = (type: unknown): boolean => typeof type === 'string' && type.length > 0;
 
 export class ModelsSerializer implements IModelsSerializer {
 
@@ -156,7 +154,7 @@ export class ModelsSerializer implements IModelsSerializer {
                 for (const relationItem of relation) {
                     const relationshipDataItem = this.buildResourceObjectPart(relationItem);
 
-                    if (checkIsValidType(relationshipDataItem.type)) {
+                    if (checkIsValidResourceType(relationshipDataItem.type)) {
                         relationshipData.push(relationshipDataItem);
                     } else {
                         console.error(
@@ -173,7 +171,7 @@ export class ModelsSerializer implements IModelsSerializer {
             } else if (relation) {
                 const item = this.buildResourceObjectPart(relation);
 
-                if (checkIsValidType(item.type)) {
+                if (checkIsValidResourceType(item.type)) {
                     relationships[k] = {
                         data: item
                     };
@@ -239,7 +237,7 @@ export class ModelsSerializer implements IModelsSerializer {
         const id = this.propertiesMapper.getId(relationModel);
         const type = this.propertiesMapper.getType(relationModel);
 
-        if (!checkIsValidType(type)) {
+        if (!checkIsValidResourceType(type)) {
             console.error(`Can't include a related model, it doesn't have 'type', it was skipped`, relationModel);
             return;
         }

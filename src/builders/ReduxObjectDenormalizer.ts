@@ -8,7 +8,14 @@ import {
     TJsonApiRelationships,
     TJsonApiRelationshipData
 } from '../JsonaTypes';
-import { checkIsPrototypeSetterKey, createLookupObject, getOwnProperty } from '../utils';
+import {
+    checkIsPrototypeSetterKey,
+    checkIsReservedMemberName,
+    checkIsValidResourceId,
+    createLookupObject,
+    getOwnProperty,
+    omitReservedMembers,
+} from '../utils';
 
 class ReduxObjectDenormalizer implements IJsonaModelBuilder {
 
@@ -96,6 +103,10 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
             return null;
         }
 
+        if (!checkIsValidResourceId(reduxObjectModel.id)) {
+            throw new Error('Jsona can not denormalize ReduxObject, "id" of an entity must be a string or a number');
+        }
+
         // checks for built model in cachedModels is a protection from creating models on recursive relationships
         const entityKey = `${type}-${id}`;
         let model = this.cachedModels[entityKey];
@@ -109,7 +120,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
                 this.propertiesMapper.setId(model, reduxObjectModel.id);
 
                 if (reduxObjectModel.attributes) {
-                    this.propertiesMapper.setAttributes(model, reduxObjectModel.attributes);
+                    this.propertiesMapper.setAttributes(model, omitReservedMembers(reduxObjectModel.attributes));
                 }
 
                 const relationships = this.buildRelationships(model, reduxObjectModel.relationships);
@@ -128,7 +139,8 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
         if (!reduxObjectRelationships) {
             return null;
         }
-        const relationNames = Object.keys(reduxObjectRelationships).filter((name) => !checkIsPrototypeSetterKey(name));
+        const relationNames = Object.keys(reduxObjectRelationships)
+            .filter((name) => !checkIsPrototypeSetterKey(name) && !checkIsReservedMemberName(name));
 
         if (!relationNames.length) {
             return null;

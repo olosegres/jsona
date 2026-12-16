@@ -8,7 +8,14 @@ import {
     IDeserializeCache,
     TResourceIdObj,
 } from '../JsonaTypes';
-import { checkIsPrototypeSetterKey, createLookupObject } from '../utils';
+import {
+    checkIsPrototypeSetterKey,
+    checkIsReservedMemberName,
+    checkIsValidResourceId,
+    checkIsValidResourceType,
+    createLookupObject,
+    omitReservedMembers,
+} from '../utils';
 import { jsonStringify } from '../cache';
 
 /**
@@ -45,6 +52,23 @@ const countResourceWork = (data: TJsonApiData): number => {
 
 /** A non-null object that is not an array: the only shape a resource object or a resource identifier object may have. */
 const checkIsObject = (value: unknown): boolean => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/** Throws unless the value is a resource object or a resource identifier object with a valid `type` and `id`; the error names no input. */
+const assertResourceShape = (value: unknown): void => {
+    if (!checkIsObject(value)) {
+        throw new Error('Jsona can not deserialize, a resource or a resource linkage is not an object');
+    }
+
+    const { type, id } = value as TResourceIdObj;
+
+    if (!checkIsValidResourceType(type)) {
+        throw new Error('Jsona can not deserialize, "type" of a resource must be a non-empty string');
+    }
+
+    if (!checkIsValidResourceId(id)) {
+        throw new Error('Jsona can not deserialize, "id" of a resource must be a string or a number');
+    }
+};
 
 export class JsonDeserializer implements IJsonaDeserializer {
 
@@ -112,6 +136,8 @@ export class JsonDeserializer implements IJsonaDeserializer {
     }
 
     buildModelByData(data: TJsonApiData, resourceIdObj?: TResourceIdObj): TJsonaModel {
+        assertResourceShape(data);
+
         const cachedModel = this.dc.getCachedModel(data, resourceIdObj);
 
         if (cachedModel) {
@@ -142,7 +168,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
             this.pm.setId(model, data.id);
 
             if (data.attributes) {
-                this.pm.setAttributes(model, data.attributes);
+                this.pm.setAttributes(model, omitReservedMembers(data.attributes));
             }
 
             if (data.meta && this.pm.setMeta) {
@@ -189,8 +215,9 @@ export class JsonDeserializer implements IJsonaDeserializer {
         const readyRelations = {};
 
         if (data.relationships) {
-            // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype.
-            const relationNames = Object.keys(data.relationships).filter((k) => !checkIsPrototypeSetterKey(k));
+            // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype. Never
+            // `type` or `id` either: a relationship of that name would replace the model's own.
+            const relationNames = Object.keys(data.relationships).filter((k) => !checkIsPrototypeSetterKey(k) && !checkIsReservedMemberName(k));
 
             for (const k of relationNames) {
                 const relation = data.relationships[k];
@@ -212,6 +239,8 @@ export class JsonDeserializer implements IJsonaDeserializer {
                             continue;
                         }
 
+                        assertResourceShape(resourceIdObj);
+
                         let dataItem = this.buildDataFromIncludedOrData(
                             resourceIdObj.id,
                             resourceIdObj.type
@@ -221,6 +250,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
                         );
                     }
                 } else if (relation.data) {
+                    assertResourceShape(relation.data);
                     let dataItem = this.buildDataFromIncludedOrData(relation.data.id, relation.data.type);
                     readyRelations[k] = this.buildModelByData(dataItem, relation.data);
                 } else if (relation.data === null) {

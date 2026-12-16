@@ -174,7 +174,8 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
         const relationshipNames = model[RELATIONSHIP_NAMES_PROP];
         Object.keys(relationships).filter(checkIsSafeKey).forEach((kebabName) => {
             const camelName = this.convertToCamelCaseString(kebabName);
-            if (camelName === kebabName || checkIsPrototypeSetterKey(camelName)) {
+            // "relationship-names" stays as is: renamed, it would replace the list of relationship names
+            if (camelName === kebabName || checkIsPrototypeSetterKey(camelName) || camelName === RELATIONSHIP_NAMES_PROP) {
                 return;
             }
             model[camelName] = model[kebabName];

@@ -110,8 +110,9 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
 
     setAttributes(model: TJsonaModel, attributes: TAnyKeyValueObject) {
         // "__proto__" from parsed JSON is an own key here; assigned to the model it would replace the model's prototype.
+        // relationshipNames is this mapper's own field: from input it would decide which attributes serialize drops.
         Object.keys(attributes).forEach((propName) => {
-            if (!checkIsPrototypeSetterKey(propName)) {
+            if (!checkIsPrototypeSetterKey(propName) && propName !== RELATIONSHIP_NAMES_PROP) {
                 model[propName] = attributes[propName];
             }
         });
@@ -130,7 +131,7 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
     }
 
     setRelationships(model: TJsonaModel, relationships: TJsonaRelationships) {
-        const newNames = Object.keys(relationships).filter(checkIsSafeKey);
+        const newNames = Object.keys(relationships).filter((name) => checkIsSafeKey(name) && name !== RELATIONSHIP_NAMES_PROP);
 
         newNames.forEach((propName) => {
             if (typeof relationships[propName] === 'function') {

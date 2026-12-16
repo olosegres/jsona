@@ -420,7 +420,7 @@ describe('deserialize: JSON:API input with prototype-related keys', () => {
         expect({ ...model.nested }).to.deep.equal({ zipCode: '1' });
     });
 
-    it('renames only the relationships it set, not names an attribute put into relationshipNames', () => {
+    it('renames only the relationships it set, and drops an attribute named relationshipNames', () => {
         const body = JSON.parse(`{"data": {"type": "user", "id": "1",
             "attributes": {"some-title": "kept", "relationshipNames": ["some-title", 5]},
             "relationships": {"best-friend": {"data": {"type": "user", "id": "2"}}}
@@ -431,7 +431,7 @@ describe('deserialize: JSON:API input with prototype-related keys', () => {
         expect(model['some-title']).to.equal('kept');
         expect(checkHasOwn(model, 'someTitle')).to.equal(false);
         expect(model.bestFriend).to.deep.include({ type: 'user', id: '2' });
-        expect(model.relationshipNames).to.deep.equal(['some-title', 'bestFriend']);
+        expect(model.relationshipNames).to.deep.equal(['bestFriend']);
     });
 
     it('never gives the built relationships object another prototype', () => {

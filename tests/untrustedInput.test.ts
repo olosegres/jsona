@@ -5,7 +5,7 @@
  */
 import { describe, it } from 'node:test';
 import { expect } from 'chai';
-import Jsona, { JsonPropertiesMapper } from '../src';
+import Jsona, { JsonPropertiesMapper, SwitchCaseJsonMapper } from '../src';
 import type { TJsonaModel } from '../src/JsonaTypes';
 
 const deserializeErrorPattern = /^Jsona can not deserialize/;
@@ -111,5 +111,117 @@ describe('deserialize: work stays proportional to the body', () => {
         } as never) as TJsonaModel[];
 
         expect(model[0].author).to.deep.equal({ type: 'person', id: '2', name: 'first author' });
+    });
+});
+
+describe('deserialize: type and id follow JSON:API', () => {
+    const mappers = [['JsonPropertiesMapper', () => new JsonPropertiesMapper()], ['SwitchCaseJsonMapper', () => new SwitchCaseJsonMapper()]] as const;
+
+    for (const [mapperName, createMapper] of mappers) {
+        describe(mapperName, () => {
+            const deserialize = (body: unknown) => new Jsona({ jsonPropertiesMapper: createMapper() }).deserialize(body as never) as TJsonaModel;
+
+            it('keeps the resource id and type when attributes carry id and type', () => {
+                const model = deserialize({ data: { type: 'comment', id: '5', attributes: { type: 'admin', id: '999', text: 'hi' } } });
+                expect(model).to.deep.equal({ type: 'comment', id: '5', text: 'hi' });
+            });
+
+            it('ignores relationships named id and type', () => {
+                const model = deserialize({
+                    data: {
+                        type: 'comment', id: '5',
+                        relationships: { id: { data: { type: 'comment', id: '999' } }, type: { data: { type: 'role', id: '1' } } },
+                    },
+                });
+                expect(model.id).to.equal('5');
+                expect(model.type).to.equal('comment');
+                expect(model.relationshipNames ?? []).to.deep.equal([]);
+            });
+
+            it('drops an attribute that would replace the list of relationship names', () => {
+                const name = mapperName === 'SwitchCaseJsonMapper' ? 'relationship-names' : 'relationshipNames';
+                const model = deserialize({
+                    data: {
+                        type: 'person', id: '1', attributes: { [name]: ['email'], email: 'a@example.com' },
+                        relationships: { team: { data: { type: 'team', id: '2' } } },
+                    },
+                });
+                expect(model.relationshipNames).to.deep.equal(['team']);
+                expect(model.email).to.equal('a@example.com');
+            });
+
+            it('keeps the list of relationship names when a relationship would replace it', () => {
+                const name = mapperName === 'SwitchCaseJsonMapper' ? 'relationship-names' : 'relationshipNames';
+                const model = deserialize({
+                    data: {
+                        type: 'person', id: '1',
+                        relationships: { [name]: { data: { type: 'tag', id: '3' } }, team: { data: { type: 'team', id: '2' } } },
+                    },
+                });
+                // the default mapper drops that relationship; the switch-case one keeps it under its kebab-case name
+                const expectedNames = mapperName === 'SwitchCaseJsonMapper' ? ['relationship-names', 'team'] : ['team'];
+                expect(model.relationshipNames).to.deep.equal(expectedNames);
+            });
+
+            for (const [label, id] of [['an object', { $ne: null }], ['an array', ['1']], ['a boolean', true]] as const) {
+                it(`rejects ${label} as a resource id`, () => {
+                    expect(() => deserialize({ data: { type: 'comment', id } })).to.throw(Error, deserializeErrorPattern);
+                });
+
+                it(`rejects ${label} as a linkage id`, () => {
+                    const body = { data: { type: 'comment', id: '1', relationships: { author: { data: { type: 'person', id } } } } };
+                    expect(() => deserialize(body)).to.throw(Error, deserializeErrorPattern);
+                });
+
+                it(`rejects ${label} as the id of an included resource`, () => {
+                    const body = {
+                        data: { type: 'comment', id: '1', relationships: { author: { data: { type: 'person', id: '2' } } } },
+                        included: [{ type: 'person', id: '2', attributes: { name: 'A' }, relationships: { team: { data: { type: 'team', id } } } }],
+                    };
+                    expect(() => deserialize(body)).to.throw(Error, deserializeErrorPattern);
+                });
+            }
+
+            for (const [label, type] of [['a number', 42], ['an empty string', ''], ['an object', { a: 1 }], ['missing', undefined]] as const) {
+                it(`rejects a resource type that is ${label} with a clear error`, () => {
+                    expect(() => deserialize({ data: { type, id: '1' } })).to.throw(Error, deserializeErrorPattern);
+                });
+
+                it(`rejects a linkage type that is ${label} with a clear error`, () => {
+                    const body = { data: { type: 'comment', id: '1', relationships: { author: { data: { type, id: '2' } } } } };
+                    expect(() => deserialize(body)).to.throw(Error, deserializeErrorPattern);
+                });
+            }
+
+            it('rejects a linkage that is not an object', () => {
+                const body = { data: { type: 'comment', id: '1', relationships: { tags: { data: ['x'] } } } };
+                expect(() => deserialize(body)).to.throw(Error, deserializeErrorPattern);
+            });
+
+            it('accepts numeric ids, a resource without id and a null id as before', () => {
+                expect(deserialize({ data: { type: 'comment', id: 7 } })).to.deep.equal({ type: 'comment', id: 7 });
+                expect(deserialize({ data: { type: 'comment', attributes: { text: 'new' } } })).to.deep.equal({ type: 'comment', id: undefined, text: 'new' });
+                expect(deserialize({ data: { type: 'comment', id: null } })).to.deep.equal({ type: 'comment', id: null });
+            });
+        });
+    }
+
+    describe('denormalizeReduxObject', () => {
+        it('keeps the entity id and type when attributes carry id and type, and ignores relationships named id', () => {
+            const model = new Jsona().denormalizeReduxObject({
+                reduxObject: {
+                    comment: { 5: { id: '5', attributes: { id: '999', type: 'admin', text: 'hi' }, relationships: { id: { data: { type: 'comment', id: '5' } } } } },
+                } as never,
+                entityType: 'comment',
+                entityIds: '5',
+            }) as TJsonaModel;
+
+            expect(model).to.deep.equal({ type: 'comment', id: '5', text: 'hi' });
+        });
+
+        it('rejects an entity whose id is an object', () => {
+            const reduxObject = { comment: { 5: { id: { $ne: null } } } } as never;
+            expect(() => new Jsona().denormalizeReduxObject({ reduxObject, entityType: 'comment', entityIds: '5' })).to.throw(Error, /^Jsona can not denormalize/);
+        });
     });
 });
