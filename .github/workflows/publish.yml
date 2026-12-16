@@ -1,16 +1,16 @@
 name: Release to npm
 
-# One workflow, three ways in (README § Releases):
+# Two ways in, both on master only (README § Releases):
 #   - the daily schedule: releases only when something shipped changed since the last release (scripts/release-plan.mjs);
-#   - a manual dispatch (bump / force / dryRun inputs);
-#   - a `v*` tag pushed by hand (`npm version <level>` locally, then `git push origin master --follow-tags`).
+#   - a manual dispatch (bump / force / dryRun inputs). A version bumped by hand in package.json on master is released as is.
+# No tag push starts a release: a tag can point at any commit, and only master may reach the `release` environment's OIDC.
 # Publishing uses npm trusted publishing (OIDC, provenance, no npm token anywhere): the package's Trusted Publisher on npmjs.com
 # names this repository, this file name (publish.yml) and the `release` environment — keep all three.
 #
 # gate → test → package → publish → release. npm gets the version BEFORE the repository does: a red job before `publish` publishes,
 # tags and pushes nothing, and the next run starts over. `release` (the version commit, the tag, master, the GitHub Release) runs only
-# once npm has the version. When it fails, npm has a version the repository does not: the next run refuses (the plan sees the version on
-# npm) until that run's failed jobs are re-run.
+# once npm has the version. When it fails, npm has a version the repository does not: every later run stops (npm's latest has no tag on
+# master) until that run's failed jobs are re-run or the release is finished by hand (README § Releases).
 #
 # Rights: only `publish` can mint the npm token (it installs nothing but the pinned npm and publishes the packed tarball, checked by
 # sha256); only `release` can write to the repository, and its token is in the environment of the push and the GitHub Release only.
@@ -35,9 +35,6 @@ on:
         description: 'Plan, test, build and pack only: no npm publish, no push, no GitHub Release.'
         type: boolean
         default: false
-  push:
-    tags:
-      - 'v*'
 
 concurrency:
   group: release
@@ -58,7 +55,7 @@ jobs:
       needsBump: ${{ steps.plan.outputs.needsBump }}
     steps:
       - name: Release only from master
-        if: github.event_name != 'push' && github.ref != 'refs/heads/master'
+        if: github.ref != 'refs/heads/master'
         run: |
           echo "::error::Releases are cut from master only; this run is on ${GITHUB_REF}."
           exit 1
@@ -77,17 +74,18 @@ jobs:
           INPUT_FORCE: ${{ inputs.force }}
         run: |
           mkdir -p "${RUNNER_TEMP}/notes"
-          node scripts/release-plan.mjs --bump "${INPUT_BUMP:-auto}" --force "${INPUT_FORCE:-false}" --notes "${RUNNER_TEMP}/notes/release-notes.md"
-      # A hand-pushed tag is released as tagged: package.json must carry its version, and npm must not have it yet.
-      - name: The pushed tag is the version to release
-        if: github.event_name == 'push'
+          node scripts/release-plan.mjs --bump "${INPUT_BUMP:-auto}" --force "${INPUT_FORCE:-false}" --master origin/master --notes "${RUNNER_TEMP}/notes/release-notes.md"
+      # Before anything is built: the new version's tag must not exist yet (a tag made by hand meanwhile stops the run here).
+      - name: The new tag is free
+        if: steps.plan.outputs.kind == 'release'
         env:
-          KIND: ${{ steps.plan.outputs.kind }}
           TAG: ${{ steps.plan.outputs.tag }}
-          NEEDS_BUMP: ${{ steps.plan.outputs.needsBump }}
         run: |
-          if [ "${KIND}" != release ] || [ "${NEEDS_BUMP}" != false ] || [ "${TAG}" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} is not package.json's unreleased version (the plan: ${KIND} ${TAG}, bump ${NEEDS_BUMP})."
+          # --exit-code: 0 = the tag exists, 2 = it does not; anything else is a failed lookup.
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null || status=$?
+          if [ "${status}" -ne 2 ]; then
+            echo "::error::${TAG} exists on GitHub already, or GitHub could not be asked (git ls-remote: ${status}): README § Releases, \"When a release did not finish\"."
             exit 1
           fi
       - name: Summary
@@ -193,6 +191,7 @@ jobs:
       id-token: write # npm trusted publishing (OIDC)
     env:
       VERSION: ${{ needs.gate.outputs.version }}
+      TAG: ${{ needs.gate.outputs.tag }}
       TARBALL: ${{ needs.package.outputs.tarball }}
       SHA256: ${{ needs.package.outputs.sha256 }}
       INTEGRITY: ${{ needs.package.outputs.integrity }}
@@ -210,19 +209,37 @@ jobs:
           path: ${{ runner.temp }}/package
       - name: The tarball is the one the package job packed
         run: echo "${SHA256}  ${RUNNER_TEMP}/package/${TARBALL}" | sha256sum -c -
-      # A re-run after the publish went through finds the same tarball on npm and goes on; another tarball under the version is refused.
+      # Published only on the registry's confirmed 404 for the version. A re-run after the publish went through finds the same tarball
+      # and goes on; another tarball under the version, or any other registry answer, stops the run.
       - name: Publish to npm
         working-directory: ${{ runner.temp }}/package
+        env:
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          published="$(npm view "jsona@${VERSION}" dist.integrity 2> /dev/null || true)"
-          if [ -z "${published}" ]; then
-            npm publish "./${TARBALL}" --provenance --access public
-          elif [ "${published}" = "${INTEGRITY}" ]; then
-            echo "jsona@${VERSION} is on npm already, exactly this tarball (a re-run): not published again."
-          else
-            echo "::error::jsona@${VERSION} is on npm already, from another tarball; nothing is published."
-            exit 1
-          fi
+          status="$(curl -sS -m 30 -o "${RUNNER_TEMP}/registry.json" -w '%{http_code}' "https://registry.npmjs.org/jsona/${VERSION}")"
+          case "${status}" in
+            404)
+              tagStatus=0
+              git ls-remote --exit-code --tags "${REPOSITORY_URL}" "refs/tags/${TAG}" > /dev/null || tagStatus=$?
+              if [ "${tagStatus}" -ne 2 ]; then
+                echo "::error::${TAG} appeared on GitHub while this run was packing, or GitHub could not be asked (git ls-remote: ${tagStatus}): nothing is published."
+                exit 1
+              fi
+              npm publish "./${TARBALL}" --provenance --access public
+              ;;
+            200)
+              published="$(node -p 'require(process.argv[1]).dist.integrity' "${RUNNER_TEMP}/registry.json")"
+              if [ "${published}" != "${INTEGRITY}" ]; then
+                echo "::error::jsona@${VERSION} is on npm already, from another tarball; nothing is published."
+                exit 1
+              fi
+              echo "jsona@${VERSION} is on npm already, exactly this tarball (a re-run): not published again."
+              ;;
+            *)
+              echo "::error::The npm registry answered ${status} for jsona@${VERSION}; nothing is published."
+              exit 1
+              ;;
+          esac
 
   release:
     # Once npm has the version, the repository gets it: the version commit (when the run bumped it), the tag, master, the GitHub Release.
@@ -249,14 +266,25 @@ jobs:
           name: release-notes
           path: ${{ runner.temp }}/notes
       # Locally, no token: the version commit on the released commit, the tag on it, then master merged in when it moved meanwhile.
+      # A tag already on GitHub counts as this release's push (a re-run) only when it is exactly what this run would have pushed: the
+      # released commit itself (as-is) or the version commit right on it, and on master. Anything else stops the run, Release untouched.
       - name: Commit the version and tag it (locally)
         id: prepare
-        if: github.event_name != 'push'
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null; then
-            echo "${TAG} is on GitHub already (a re-run): nothing to push."
+          git fetch --force --tags origin master
+          if tagged="$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}")"; then
+            if [ "${NEEDS_BUMP}" = true ]; then
+              isExpected="$([ "$(git rev-parse "${tagged}^")" = "${GITHUB_SHA}" ] && [ "$(git show "${tagged}:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0)).version')" = "${VERSION}" ] && echo yes || true)"
+            else
+              isExpected="$([ "${tagged}" = "${GITHUB_SHA}" ] && echo yes || true)"
+            fi
+            if [ "${isExpected}" != yes ] || ! git merge-base --is-ancestor "${tagged}" origin/master; then
+              echo "::error::${TAG} on GitHub points at ${tagged}, not at what this run released from ${GITHUB_SHA} (or is not on master). npm has ${VERSION}: finish by hand, README § Releases."
+              exit 1
+            fi
+            echo "${TAG} is on GitHub already, at the expected commit (a re-run): nothing to push."
             echo "isPushed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -266,14 +294,13 @@ jobs:
             git commit -m "chore(release): ${VERSION}"
           fi
           git tag -a "${TAG}" -m "${VERSION}"
-          git fetch origin master
           if [ "${NEEDS_BUMP}" = true ] && [ "$(git rev-parse origin/master)" != "${GITHUB_SHA}" ]; then
             git checkout -B release-merge origin/master
             git merge --no-edit "${TAG}"
           fi
       # The only step with the push token: plain git. The token reaches git as an http header through this step's environment (masked).
       - name: Push the tag (and master when the version was bumped)
-        if: github.event_name != 'push' && steps.prepare.outputs.isPushed != 'true'
+        if: steps.prepare.outputs.isPushed != 'true'
         env:
           PUSH_TOKEN: ${{ github.token }}
         run: |

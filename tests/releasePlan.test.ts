@@ -1,86 +1,186 @@
-import { describe, it } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
 import { expect } from 'chai';
-import { planRelease, classifyCommit, isShippedPath } from '../scripts/release-plan.mjs';
+import { planRelease, classifyCommit, collectReleaseFacts } from '../scripts/release-plan.mjs';
 
-const published = ['1.13.0', '1.14.0'];
-const shipped = (subject: string, body = '') => ({ subject, body, files: ['src/Jsona.ts'] });
-const notShipped = (subject: string) => ({ subject, files: ['tests/Jsona.test.ts', 'README.md'] });
+const publishedVersions = ['1.13.0', '1.14.0'];
+const taggedOnMaster = { isPresent: true, isOnMaster: true };
+
+const createPlan = (overrides: Record<string, unknown>) =>
+    planRelease({
+        currentVersion: '1.14.0',
+        latestVersion: '1.14.0',
+        publishedVersions,
+        latestTag: taggedOnMaster,
+        hasShippedChanges: true,
+        commits: [],
+        bump: 'auto',
+        force: false,
+        ...overrides,
+    });
 
 describe('release plan', () => {
-    it('releases a version bumped by hand as is', () => {
-        const plan = planRelease({ currentVersion: '1.14.1', publishedVersions: published, commits: [], bump: 'auto', force: false });
-        expect(plan).to.deep.equal({ kind: 'release', version: '1.14.1', needsBump: false, level: 'as-is' });
-    });
-
-    it('refuses an explicit bump over a version npm does not have yet', () => {
-        expect(() =>
-            planRelease({ currentVersion: '1.14.1', publishedVersions: published, commits: [], bump: 'minor', force: false }),
-        ).to.throw('release it first');
-    });
-
-    it('skips when nothing shipped changed', () => {
-        const plan = planRelease({
-            currentVersion: '1.14.0',
-            publishedVersions: published,
-            commits: [notShipped('feat: docs only')],
-            bump: 'auto',
-            force: false,
-        });
+    it('skips when no shipped path differs from the last release, whatever the commits say', () => {
+        const plan = createPlan({ hasShippedChanges: false, commits: [{ subject: 'feat: reverted later' }] });
         expect(plan.kind).to.equal('skip');
     });
 
     it('releases a patch on force with nothing shipped', () => {
-        const plan = planRelease({ currentVersion: '1.14.0', publishedVersions: published, commits: [], bump: 'auto', force: true });
-        expect(plan).to.include({ kind: 'release', version: '1.14.1', needsBump: true });
+        expect(createPlan({ hasShippedChanges: false, force: true })).to.include({ version: '1.14.1', needsBump: true });
+    });
+
+    it('releases a patch when shipped files changed without any classified commit (a merge-only edit)', () => {
+        expect(createPlan({ commits: [] })).to.include({ version: '1.14.1', level: 'patch' });
     });
 
     it('bumps the patch for a fix and the minor for a feat', () => {
-        const fix = planRelease({
-            currentVersion: '1.14.0',
-            publishedVersions: published,
-            commits: [shipped('fix: x'), shipped('Bump something')],
-            bump: 'auto',
-            force: false,
+        expect(createPlan({ commits: [{ subject: 'fix: x' }, { subject: 'Bump y' }] })).to.include({ version: '1.14.1' });
+        expect(createPlan({ commits: [{ subject: 'fix: x' }, { subject: 'feat(api): y' }] })).to.include({ version: '1.15.0' });
+    });
+
+    describe('breaking changes', () => {
+        const breaking = [{ subject: 'perf-fix!: drop the slow path' }];
+
+        it('refuses auto, an explicit patch or minor and force', () => {
+            for (const overrides of [{}, { bump: 'patch' }, { bump: 'minor' }, { force: true }]) {
+                expect(() => createPlan({ commits: breaking, ...overrides })).to.throw('bump=major');
+            }
         });
-        expect(fix).to.include({ version: '1.14.1', level: 'patch' });
-        const feat = planRelease({
-            currentVersion: '1.14.0',
-            publishedVersions: published,
-            commits: [shipped('fix: x'), shipped('feat(api): y')],
-            bump: 'auto',
-            force: false,
+
+        it('refuses a version bumped by hand below the major', () => {
+            expect(() => createPlan({ currentVersion: '1.14.1', commits: breaking })).to.throw('bump=major');
+            expect(() => createPlan({ currentVersion: '1.14.1', commits: breaking, bump: 'major' })).to.throw('needs 2.0.0');
         });
-        expect(feat).to.include({ version: '1.15.0', level: 'minor' });
+
+        it('releases a major with bump=major, also bumped by hand', () => {
+            expect(createPlan({ commits: breaking, bump: 'major' })).to.include({ version: '2.0.0', needsBump: true });
+            expect(createPlan({ currentVersion: '2.0.0', commits: breaking, bump: 'major' })).to.include({
+                version: '2.0.0',
+                needsBump: false,
+            });
+        });
     });
 
-    it('refuses a breaking change under auto and releases it with bump=major', () => {
-        const commits = [shipped('feat!: drop old API')];
-        expect(() =>
-            planRelease({ currentVersion: '1.14.0', publishedVersions: published, commits, bump: 'auto', force: false }),
-        ).to.throw('bump=major');
-        const plan = planRelease({ currentVersion: '1.14.0', publishedVersions: published, commits, bump: 'major', force: false });
-        expect(plan).to.include({ version: '2.0.0' });
+    describe('a version bumped by hand', () => {
+        it('is released as is when it covers the commits', () => {
+            expect(createPlan({ currentVersion: '1.14.1', commits: [{ subject: '1.14.1' }] })).to.deep.equal({
+                kind: 'release',
+                version: '1.14.1',
+                needsBump: false,
+                level: 'as-is',
+            });
+            expect(createPlan({ currentVersion: '1.15.0', commits: [{ subject: 'fix: x' }] })).to.include({ version: '1.15.0' });
+        });
+
+        it('is refused when the commits need more', () => {
+            expect(() => createPlan({ currentVersion: '1.14.1', commits: [{ subject: 'feat: x' }] })).to.throw('needs 1.15.0');
+        });
+
+        it('must match an explicit bump', () => {
+            expect(() => createPlan({ currentVersion: '1.14.1', bump: 'minor' })).to.throw('needs 1.15.0');
+            expect(createPlan({ currentVersion: '1.15.0', bump: 'minor' })).to.include({ version: '1.15.0' });
+        });
+
+        it('is refused when not newer than npm latest', () => {
+            expect(() => createPlan({ currentVersion: '1.13.0' })).to.throw('not newer');
+        });
     });
 
-    it('refuses a version npm has already (an unfinished earlier release)', () => {
-        expect(() =>
-            planRelease({
-                currentVersion: '1.13.0',
-                publishedVersions: published,
-                commits: [shipped('feat: z')],
-                bump: 'auto',
-                force: false,
-            }),
-        ).to.throw('did not finish');
+    describe('an unfinished release', () => {
+        it('stops every run when the latest version has no tag on master', () => {
+            for (const latestTag of [
+                { isPresent: false, isOnMaster: false },
+                { isPresent: true, isOnMaster: false },
+            ]) {
+                expect(() => createPlan({ latestTag, hasShippedChanges: false })).to.throw('no tag v1.14.0 on master');
+            }
+        });
+
+        it('refuses a computed version npm already has', () => {
+            expect(() =>
+                createPlan({ currentVersion: '1.13.0', latestVersion: '1.13.0', commits: [{ subject: 'feat: z' }] }),
+            ).to.throw('npm has 1.14.0 already');
+        });
     });
 
-    it('classifies commits and shipped paths', () => {
+    it('classifies hyphenated and footer breaking changes', () => {
+        expect(classifyCommit({ subject: 'ui-fix(OVR-1)!: x' })).to.equal('major');
         expect(classifyCommit({ subject: 'fix: a', body: 'BREAKING CHANGE: b' })).to.equal('major');
         expect(classifyCommit({ subject: 'feat: a' })).to.equal('minor');
-        expect(classifyCommit({ subject: 'chore: a' })).to.equal('patch');
-        expect(isShippedPath('src/builders/x.ts')).to.equal(true);
-        expect(isShippedPath('package.json')).to.equal(true);
-        expect(isShippedPath('package-lock.json')).to.equal(false);
-        expect(isShippedPath('tests/a.test.ts')).to.equal(false);
+        expect(classifyCommit({ subject: 'perf-fix: a' })).to.equal('patch');
+    });
+});
+
+describe('release facts from git', () => {
+    const directories: string[] = [];
+    after(() => directories.forEach((directory) => rmSync(directory, { recursive: true, force: true })));
+
+    const createRepository = () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'jsona-release-'));
+        directories.push(cwd);
+        const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        git('init', '-q', '-b', 'master');
+        git('config', 'user.name', 'Test');
+        git('config', 'user.email', 'test@example.com');
+        git('config', 'commit.gpgsign', 'false');
+        git('config', 'tag.gpgsign', 'false');
+        const commitFile = (path: string, content: string, message: string) => {
+            mkdirSync(join(cwd, path, '..'), { recursive: true });
+            writeFileSync(join(cwd, path), content);
+            git('add', path);
+            git('commit', '-q', '-m', message);
+        };
+        commitFile('src/index.ts', 'export const a = 1;\n', 'feat: first');
+        git('tag', 'v1.0.0');
+        return { cwd, git, commitFile };
+    };
+
+    it('sees no shipped changes after docs only, and after a feature reverted', () => {
+        const { cwd, git, commitFile } = createRepository();
+        commitFile('README.md', 'docs\n', 'docs: readme');
+        commitFile('src/index.ts', 'export const a = 2;\n', 'feat: two');
+        git('revert', '--no-edit', 'HEAD');
+        const facts = collectReleaseFacts({ cwd, latestVersion: '1.0.0', masterRef: 'master' });
+        expect(facts.latestTag).to.deep.equal(taggedOnMaster);
+        expect(facts.hasShippedChanges).to.equal(false);
+    });
+
+    it('collects the shipped commits since the tag, not the docs ones', () => {
+        const { cwd, commitFile } = createRepository();
+        commitFile('README.md', 'docs\n', 'feat: docs only');
+        commitFile('src/index.ts', 'export const a = 2;\n', 'fix: two\n\nBREAKING CHANGE: a is 2');
+        const facts = collectReleaseFacts({ cwd, latestVersion: '1.0.0', masterRef: 'master' });
+        expect(facts.hasShippedChanges).to.equal(true);
+        expect(facts.commits.map((commit: { subject: string }) => commit.subject)).to.deep.equal(['fix: two']);
+        expect(classifyCommit(facts.commits[0])).to.equal('major');
+    });
+
+    it('sees a shipped edit made only in a merge resolution', () => {
+        const { cwd, git, commitFile } = createRepository();
+        git('checkout', '-q', '-b', 'side');
+        commitFile('README.md', 'side\n', 'docs: side');
+        git('checkout', '-q', 'master');
+        git('merge', '-q', '--no-ff', '--no-commit', 'side');
+        writeFileSync(join(cwd, 'src/index.ts'), 'export const a = 3;\n');
+        git('add', 'src/index.ts');
+        git('commit', '-q', '-m', 'Merge branch side');
+        const facts = collectReleaseFacts({ cwd, latestVersion: '1.0.0', masterRef: 'master' });
+        expect(facts.hasShippedChanges).to.equal(true);
+    });
+
+    it('reports a missing tag and a tag off master', () => {
+        const { cwd, git, commitFile } = createRepository();
+        expect(collectReleaseFacts({ cwd, latestVersion: '1.0.1', masterRef: 'master' }).latestTag.isPresent).to.equal(false);
+        git('checkout', '-q', '-b', 'side');
+        commitFile('src/index.ts', 'export const a = 5;\n', 'fix: side');
+        git('tag', 'v1.0.1');
+        git('checkout', '-q', 'master');
+        expect(collectReleaseFacts({ cwd, latestVersion: '1.0.1', masterRef: 'master' }).latestTag).to.deep.equal({
+            isPresent: true,
+            isOnMaster: false,
+        });
     });
 });

@@ -1,62 +1,109 @@
 #!/usr/bin/env node
 // Decides what the release workflow (.github/workflows/publish.yml) releases: the version, whether package.json must be bumped,
-// the commit range the notes list. Pure logic in `planRelease`; the CLI below feeds it from git and the npm registry.
+// the notes. Pure logic in `planRelease`; `collectReleaseFacts` reads git, `readRegistry` the npm registry; the CLI ties them up.
 //
-// Policy (Conventional Commits, only commits that touch what ships — SHIPPED_PATHS):
-//   - package.json carries a version npm does not have yet (a bump made by hand): release exactly that version, no new bump;
-//   - `feat` → minor; any other shipped change → patch; nothing shipped → no release (unless `force`, then a patch);
-//   - a breaking change (`type!:` or a `BREAKING CHANGE:` footer) is never released by `auto`: dispatch with bump=major.
+// Policy (README § Releases):
+//   - the last release is npm's `latest`; its tag `v<latest>` must be on master, else every run stops (an unfinished release);
+//   - nothing in the shipped paths (shippedPaths) differs from that tag → no release (unless `force`, then a patch);
+//   - the bump level comes from the Conventional Commits that touched the shipped paths: `feat` → minor, anything else → patch;
+//   - a breaking change (`type!:`, also `perf-fix!:`, or a `BREAKING CHANGE:` footer) is released only by a dispatch with bump=major;
+//   - package.json carrying a version npm does not have yet (bumped by hand) is released as is, when it is at least the bump the
+//     commits need.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const SHIPPED_PATHS = ['src/', 'package.json', 'rollup.config.js', 'tsconfig.json'];
+export const shippedPaths = ['src/', 'package.json', 'rollup.config.js', 'tsconfig.json'];
 
-const BUMP_LEVELS = ['auto', 'patch', 'minor', 'major'];
-const CONVENTIONAL_HEADER = /^(\w+)(\([^)]*\))?(!)?:/;
-const BREAKING_FOOTER = /^BREAKING[ -]CHANGE:/m;
-
-export function isShippedPath(path) {
-    return SHIPPED_PATHS.some((shipped) => (shipped.endsWith('/') ? path.startsWith(shipped) : path === shipped));
-}
+const bumpLevels = ['auto', 'patch', 'minor', 'major'];
+const levelOrder = ['patch', 'minor', 'major'];
+const conventionalHeader = /^([\w-]+)(\([^)]*\))?(!)?:/;
+const breakingFooter = /^BREAKING[ -]CHANGE:/m;
+const commitSeparator = '\u001e';
+const fieldSeparator = '\u001f';
 
 export function classifyCommit({ subject, body = '' }) {
-    const header = CONVENTIONAL_HEADER.exec(subject);
-    const isBreaking = Boolean(header?.[3]) || BREAKING_FOOTER.test(body);
-    if (isBreaking) {
+    const header = conventionalHeader.exec(subject);
+    if (header?.[3] || breakingFooter.test(body)) {
         return 'major';
     }
     return header?.[1] === 'feat' ? 'minor' : 'patch';
 }
 
 export function incrementVersion(version, level) {
+    const parts = parseVersion(version);
+    if (level === 'major') return `${parts[0] + 1}.0.0`;
+    if (level === 'minor') return `${parts[0]}.${parts[1] + 1}.0`;
+    return `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+}
+
+function parseVersion(version) {
     const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
     if (!match) {
-        throw new Error(`Cannot bump "${version}": only plain x.y.z versions are released automatically.`);
+        throw new Error(`"${version}" is not a plain x.y.z version: only those are released automatically.`);
     }
-    const [major, minor, patch] = match.slice(1).map(Number);
-    if (level === 'major') return `${major + 1}.0.0`;
-    if (level === 'minor') return `${major}.${minor + 1}.0`;
-    return `${major}.${minor}.${patch + 1}`;
+    return match.slice(1).map(Number);
+}
+
+function compareVersions(left, right) {
+    const leftParts = parseVersion(left);
+    const rightParts = parseVersion(right);
+    for (let index = 0; index < 3; index += 1) {
+        if (leftParts[index] !== rightParts[index]) {
+            return leftParts[index] - rightParts[index];
+        }
+    }
+    return 0;
+}
+
+function getHighestLevel(levels) {
+    return levels.reduce((highest, level) => (levelOrder.indexOf(level) > levelOrder.indexOf(highest) ? level : highest), 'patch');
+}
+
+function getRecoverySteps(latestVersion) {
+    return (
+        `Finish the release of ${latestVersion} first: re-run the failed jobs of its release run (the run is linked from the ` +
+        `version's provenance on npmjs.com), or by hand (README § Releases, "When a release did not finish").`
+    );
 }
 
 /**
  * @param {object} input
- * @param {string} input.currentVersion package.json's version on the released commit
+ * @param {string} input.currentVersion package.json's version on master's head
+ * @param {string} input.latestVersion npm's `latest`: the last release
  * @param {string[]} input.publishedVersions every version npm has
- * @param {{subject: string, body?: string, files: string[]}[]} input.commits the commits since the current version's release
+ * @param {{isPresent: boolean, isOnMaster: boolean}} input.latestTag the tag `v<latestVersion>`
+ * @param {boolean} input.hasShippedChanges whether any shipped path differs between that tag and master's head
+ * @param {{subject: string, body?: string}[]} input.commits the commits since that tag that touched a shipped path
  * @param {'auto'|'patch'|'minor'|'major'} input.bump
  * @param {boolean} input.force
  * @returns {{kind: 'release', version: string, needsBump: boolean, level: string} | {kind: 'skip', reason: string}}
  */
-export function planRelease({ currentVersion, publishedVersions, commits, bump, force }) {
-    if (!BUMP_LEVELS.includes(bump)) {
-        throw new Error(`Unknown bump "${bump}": one of ${BUMP_LEVELS.join(', ')}.`);
+export function planRelease({ currentVersion, latestVersion, publishedVersions, latestTag, hasShippedChanges, commits, bump, force }) {
+    if (!bumpLevels.includes(bump)) {
+        throw new Error(`Unknown bump "${bump}": one of ${bumpLevels.join(', ')}.`);
     }
-    if (!publishedVersions.includes(currentVersion)) {
-        if (bump !== 'auto') {
+    if (!latestTag.isPresent || !latestTag.isOnMaster) {
+        throw new Error(
+            `npm's latest version ${latestVersion} has no tag v${latestVersion} on master. ${getRecoverySteps(latestVersion)}`,
+        );
+    }
+    const neededLevel = getHighestLevel(commits.map(classifyCommit));
+    if (neededLevel === 'major' && bump !== 'major') {
+        throw new Error('A breaking change is waiting to ship: a major version is released only by a dispatch with bump=major.');
+    }
+
+    if (currentVersion !== latestVersion) {
+        if (publishedVersions.includes(currentVersion) || compareVersions(currentVersion, latestVersion) < 0) {
+            throw new Error(`package.json carries ${currentVersion}, which is not newer than npm's latest ${latestVersion}.`);
+        }
+        const requiredLevel = bump === 'auto' ? neededLevel : bump;
+        const requiredVersion = incrementVersion(latestVersion, requiredLevel);
+        const isEnough = bump === 'auto' ? compareVersions(currentVersion, requiredVersion) >= 0 : currentVersion === requiredVersion;
+        if (!isEnough) {
             throw new Error(
-                `package.json carries ${currentVersion}, which npm does not have yet: release it first with bump=auto.`,
+                `package.json carries ${currentVersion} (bumped by hand), but this release needs ${requiredVersion} (${requiredLevel}): ` +
+                    `set it with \`npm version ${requiredVersion} --no-git-tag-version\`, commit to master and run again.`,
             );
         }
         return { kind: 'release', version: currentVersion, needsBump: false, level: 'as-is' };
@@ -64,60 +111,77 @@ export function planRelease({ currentVersion, publishedVersions, commits, bump, 
 
     let level = bump;
     if (bump === 'auto') {
-        const levels = commits.filter((commit) => commit.files.some(isShippedPath)).map(classifyCommit);
-        if (levels.includes('major')) {
-            throw new Error('A breaking change is waiting to ship: a major version is released only by a dispatch with bump=major.');
+        if (!hasShippedChanges && !force) {
+            return { kind: 'skip', reason: `Nothing shipped changed since ${latestVersion}.` };
         }
-        if (levels.length === 0 && !force) {
-            return { kind: 'skip', reason: `Nothing shipped changed since ${currentVersion}.` };
-        }
-        level = levels.includes('minor') ? 'minor' : 'patch';
+        level = neededLevel;
     }
-
-    const version = incrementVersion(currentVersion, level);
+    const version = incrementVersion(latestVersion, level);
     if (publishedVersions.includes(version)) {
-        throw new Error(
-            `npm has ${version} already, but the repository is still at ${currentVersion}: an earlier release run published it and ` +
-                'did not finish. Re-run that run\'s failed jobs (its link is in the version\'s provenance on npmjs.com).',
-        );
+        throw new Error(`npm has ${version} already, but its latest is ${latestVersion}. ${getRecoverySteps(version)}`);
     }
     return { kind: 'release', version, needsBump: true, level };
 }
 
-function git(...args) {
-    return execFileSync('git', args, { encoding: 'utf8' }).trim();
+function runGit(cwd, args) {
+    return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
 
-/** The commit that released `version`: its tag, else the oldest commit that put the version into package.json. */
-function findReleaseCommit(version) {
+function tryGit(cwd, args) {
     try {
-        return git('rev-list', '-n', '1', `v${version}`);
+        return { isOk: true, output: runGit(cwd, args) };
     } catch {
-        const commits = git('log', '--reverse', '--format=%H', '-S', `"version": "${version}"`, '--', 'package.json');
-        if (!commits) {
-            throw new Error(`Neither the tag v${version} nor a commit setting version ${version} in package.json was found.`);
-        }
-        return commits.split('\n')[0];
+        return { isOk: false, output: '' };
     }
 }
 
-function readCommits(range) {
-    const hashes = git('rev-list', '--no-merges', range);
-    if (!hashes) {
-        return [];
+/** What git says about the last release `v<latestVersion>` and the changes since it, up to `headRef`. */
+export function collectReleaseFacts({ cwd, latestVersion, headRef = 'HEAD', masterRef = 'origin/master' }) {
+    const tag = `v${latestVersion}`;
+    const tagCommit = tryGit(cwd, ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`]);
+    if (!tagCommit.isOk) {
+        return { latestTag: { isPresent: false, isOnMaster: false }, hasShippedChanges: false, commits: [] };
     }
-    return hashes.split('\n').map((hash) => ({
-        hash,
-        subject: git('log', '-1', '--format=%s', hash),
-        body: git('log', '-1', '--format=%b', hash),
-        files: git('diff-tree', '--no-commit-id', '--name-only', '-r', hash).split('\n').filter(Boolean),
-    }));
+    const isOnMaster = tryGit(cwd, ['merge-base', '--is-ancestor', tagCommit.output, masterRef]).isOk;
+    const range = `${tagCommit.output}..${headRef}`;
+    const changedFiles = runGit(cwd, ['diff', '--name-only', tagCommit.output, headRef, '--', ...shippedPaths]);
+    const log = runGit(cwd, [
+        'log',
+        `--format=%H${fieldSeparator}%s${fieldSeparator}%b${commitSeparator}`,
+        range,
+        '--',
+        ...shippedPaths,
+    ]);
+    const commits = log
+        .split(commitSeparator)
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .map((entry) => {
+            const [hash, subject, body] = entry.split(fieldSeparator);
+            return { hash, subject, body };
+        });
+    return { latestTag: { isPresent: true, isOnMaster }, hasShippedChanges: changedFiles !== '', commits };
 }
 
-function readPublishedVersions(name) {
-    const raw = execFileSync('npm', ['view', name, 'versions', '--json'], { encoding: 'utf8' });
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [parsed];
+/** npm's `latest` and every version; an unreachable registry or an unknown package fails the run. */
+export async function readRegistry(name) {
+    const response = await fetch(`https://registry.npmjs.org/${name}`, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) {
+        throw new Error(`The npm registry answered ${response.status} for ${name}.`);
+    }
+    const document = await response.json();
+    return { latestVersion: document['dist-tags'].latest, publishedVersions: Object.keys(document.versions) };
+}
+
+function formatNotes(latestVersion, cwd) {
+    const log = runGit(cwd, ['log', '--no-merges', `--format=%h${fieldSeparator}%s`, `v${latestVersion}..HEAD`]);
+    const lines = log
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => line.split(fieldSeparator))
+        .filter(([, subject]) => !/^\d+\.\d+\.\d+$/.test(subject) && !subject.startsWith('chore(release):'))
+        .map(([hash, subject]) => `- ${subject} (${hash})`);
+    return `## What's changed since ${latestVersion}\n\n${lines.join('\n') || '- Maintenance release.'}\n`;
 }
 
 function writeOutputs(outputs) {
@@ -129,26 +193,24 @@ function writeOutputs(outputs) {
 }
 
 function parseArgs(argv) {
-    const args = { bump: 'auto', force: 'false', notes: '' };
+    const args = { bump: 'auto', force: 'false', notes: '', master: 'origin/master' };
     for (let index = 0; index < argv.length; index += 2) {
         args[argv[index].replace(/^--/, '')] = argv[index + 1] ?? '';
     }
     return args;
 }
 
-function main() {
+async function main() {
     const args = parseArgs(process.argv.slice(2));
+    const cwd = process.cwd();
     const { name, version: currentVersion } = JSON.parse(readFileSync('package.json', 'utf8'));
-    const publishedVersions = readPublishedVersions(name);
-    const isPendingBump = !publishedVersions.includes(currentVersion);
-    // A pending hand bump is released as is; its notes run from the newest version npm has.
-    const baseVersion = isPendingBump ? publishedVersions[publishedVersions.length - 1] : currentVersion;
-    const range = `${findReleaseCommit(baseVersion)}..HEAD`;
-    const commits = readCommits(range);
+    const { latestVersion, publishedVersions } = await readRegistry(name);
+    const facts = collectReleaseFacts({ cwd, latestVersion, masterRef: args.master });
     const plan = planRelease({
         currentVersion,
+        latestVersion,
         publishedVersions,
-        commits,
+        ...facts,
         bump: args.bump || 'auto',
         force: args.force === 'true',
     });
@@ -157,19 +219,14 @@ function main() {
         return;
     }
     if (args.notes) {
-        const lines = commits
-            .filter((commit) => !/^\d+\.\d+\.\d+$/.test(commit.subject) && !commit.subject.startsWith('chore(release):'))
-            .map((commit) => `- ${commit.subject} (${commit.hash.slice(0, 7)})`);
-        writeFileSync(args.notes, `## What's changed since ${baseVersion}\n\n${lines.join('\n') || '- Maintenance release.'}\n`);
+        writeFileSync(args.notes, formatNotes(latestVersion, cwd));
     }
     writeOutputs({ kind: 'release', version: plan.version, tag: `v${plan.version}`, needsBump: plan.needsBump, level: plan.level });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-    try {
-        main();
-    } catch (error) {
+    main().catch((error) => {
         console.error(`::error::${error.message}`);
         process.exit(1);
-    }
+    });
 }

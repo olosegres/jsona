@@ -204,10 +204,16 @@ export const dataFormatter = new Jsona({
 ```
 
 ### Releases (maintainers)
-Releases are automated by GitHub Actions ([publish.yml](.github/workflows/publish.yml)); every push to `master` and every pull request runs the [tests](.github/workflows/test.yml).
-- **Daily** (09:37 Asia/Tbilisi) the release workflow checks the commits since the last release that touch what ships (`src/`, `package.json`, `rollup.config.js`, `tsconfig.json`): a `feat` releases a minor version, anything else a patch, nothing shipped releases nothing. A breaking change (`feat!:` or a `BREAKING CHANGE:` footer) is never released automatically: run the workflow by hand with `bump=major`. The rules live in [scripts/release-plan.mjs](scripts/release-plan.mjs).
-- **By hand**: Actions → *Release to npm* → *Run workflow* (`bump`, `force`, `dryRun`), or `npm version <level>` locally and `git push origin master --follow-tags`.
-- Each release runs the tests, publishes to npm with provenance (trusted publishing, no npm token), then commits the version to `master`, tags `vX.Y.Z` and creates a GitHub Release. If the run fails after the publish, re-run its failed jobs: the next release waits for it.
+Releases are automated by GitHub Actions ([publish.yml](.github/workflows/publish.yml)), from `master` only; every push to `master` and every pull request runs the [tests](.github/workflows/test.yml). The rules live in [scripts/release-plan.mjs](scripts/release-plan.mjs).
+- **Daily** (09:37 Asia/Tbilisi) the release workflow compares what ships (`src/`, `package.json`, `rollup.config.js`, `tsconfig.json`) with the last release's tag: no difference → no release. Otherwise the commits that touched those files pick the version: a `feat` → minor, anything else → patch.
+- **A breaking change** (`feat!:`, `fix!:`, `perf-fix!:` … or a `BREAKING CHANGE:` footer) is never released automatically, not even as a patch or a minor asked for by hand: run the workflow with `bump=major`.
+- **By hand**: Actions → *Release to npm* → *Run workflow* (`bump`, `force`, `dryRun`). To pick the version yourself, set it in `package.json` on `master` (`npm version <version> --no-git-tag-version`, commit, push) and run the workflow with `bump=auto`: it releases that version as is when it is at least what the commits need. Pushing a `v*` tag releases nothing.
+- Each release runs the tests, publishes to npm with provenance (trusted publishing, no npm token), then commits the version to `master`, tags `vX.Y.Z` and creates a GitHub Release.
+
+**When a release did not finish** — npm's `latest` has no `vX.Y.Z` tag on `master`, so every later run stops with an error:
+1. Re-run the failed jobs of that release run (Actions → the run → *Re-run failed jobs*; the run is linked from the version's provenance on npmjs.com). This works for 7 days, while the run's artifacts are kept.
+2. Otherwise finish by hand. Find the commit the run released (its `Commit` on the run page; npm's provenance names it too). If the run bumped the version (`chore(release): X.Y.Z` is not on `master`): `git checkout <that commit>`, `npm version X.Y.Z --no-git-tag-version`, commit `chore(release): X.Y.Z`, `git tag -a vX.Y.Z -m X.Y.Z`, then merge that commit into `master` and `git push origin master vX.Y.Z` (keep any newer version on `master` when the merge conflicts). If `package.json` already carried X.Y.Z: `git tag -a vX.Y.Z <that commit> -m X.Y.Z && git push origin vX.Y.Z`. Then create the GitHub Release for the tag.
+3. A `vX.Y.Z` tag that points at the wrong commit also stops the run: delete it on GitHub (`git push origin :refs/tags/vX.Y.Z`) and go on with step 2.
 
 ### License
 Jsona, examples provided in this repository and in the documentation are [MIT licensed](./LICENSE).
