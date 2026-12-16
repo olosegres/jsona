@@ -9,11 +9,26 @@ import {
  */
 const prototypeSetterKey = '__proto__';
 
-/** Names that lead from an ordinary object to a prototype: never a step of an include path. */
-const prototypePathNames = new Set([prototypeSetterKey, 'constructor', 'prototype']);
-
-export function checkIsPrototypeSetterKey(key: string): boolean {
+export function checkIsPrototypeSetterKey(key: unknown): boolean {
     return key === prototypeSetterKey;
+}
+
+/** A name that may be read from and written to an object as a key: a string, never "__proto__" (no coercion at access time). */
+export function checkIsSafeKey(key: unknown): key is string {
+    return typeof key === 'string' && !checkIsPrototypeSetterKey(key);
+}
+
+/**
+ * Whether `key` is the object's own property or comes from its own class chain, never from Object.prototype: a model class's
+ * accessors count, `toString` / `constructor` / `hasOwnProperty` inherited from Object do not.
+ */
+export function checkHasModelProperty(object: unknown, key: string): boolean {
+    for (let current = object; current && current !== Object.prototype; current = Object.getPrototypeOf(current)) {
+        if (Object.prototype.hasOwnProperty.call(current, key)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** An object for lookups by keys that come from input: no prototype, so no key resolves to an inherited member. */
@@ -30,8 +45,8 @@ export function getOwnProperty<T = any>(object: unknown, key: string | number): 
 }
 
 /**
- * Adds a dot-separated include path ("town.country") to an include tree. A path with a prototype-related step (`__proto__`,
- * `constructor`, `prototype`) is skipped whole; the tree's nodes have no prototype, and existing nodes are read as own properties.
+ * Adds a dot-separated include path ("town.country") to an include tree. Nodes have no prototype and existing nodes are read as own
+ * properties only, so relationships named `constructor` or `prototype` are ordinary names; a path with a `__proto__` step is skipped.
  */
 export function createIncludeNamesTree(
     namesChain: TJsonaIncludeNamesChain,
@@ -39,7 +54,7 @@ export function createIncludeNamesTree(
 ): void {
     const names = namesChain.split('.');
 
-    if (names.some((name) => prototypePathNames.has(name))) {
+    if (names.some(checkIsPrototypeSetterKey)) {
         return;
     }
 
@@ -59,11 +74,6 @@ export function createIncludeNamesTree(
     });
 }
 
-/** Whether an include tree's own key may be followed: prototype-related names never are. */
-export function checkIsSafeIncludeName(name: string): boolean {
-    return !prototypePathNames.has(name);
-}
-
 export function jsonParse(stringified: string): Object {
     let parsed;
 
@@ -77,5 +87,11 @@ export function jsonParse(stringified: string): Object {
     return parsed;
 }
 
-// https://github.com/30-seconds/30-seconds-of-code/blob/master/snippets/isPlainObject.md
-export const isPlainObject = (val: unknown): val is Object => !!val && typeof val === 'object' && val.constructor === Object;
+/** A plain record: its prototype is Object.prototype or none. Decided by the real prototype, never by a `constructor` field. */
+export const isPlainObject = (val: unknown): val is Object => {
+    if (!val || typeof val !== 'object') {
+        return false;
+    }
+    const prototype = Object.getPrototypeOf(val);
+    return prototype === Object.prototype || prototype === null;
+};

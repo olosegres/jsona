@@ -5,7 +5,7 @@ import {
     TJsonaModel,
     TJsonaRelationships, TJsonaRelationshipBuild, TJsonApiLinks, TResourceIdObj
 } from './JsonaTypes';
-import { checkIsPrototypeSetterKey } from './utils';
+import { checkHasModelProperty, checkIsPrototypeSetterKey, checkIsSafeKey, createLookupObject } from './utils';
 
 export const RELATIONSHIP_NAMES_PROP = 'relationshipNames';
 
@@ -59,10 +59,16 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
             return;
         }
 
-        const relationships = {};
+        // Names from the model, which may come from input: strings only, never "__proto__", and read from the model itself or its
+        // class (own lazy getters, explicit nulls, class accessors), never from Object.prototype.
+        const relationships = createLookupObject();
         relationshipNames.forEach((relationName) => {
-            if (!checkIsPrototypeSetterKey(relationName) && model[relationName] !== undefined) {
-                relationships[relationName] = model[relationName];
+            if (!checkIsSafeKey(relationName) || !checkHasModelProperty(model, relationName)) {
+                return;
+            }
+            const relation = model[relationName];
+            if (relation !== undefined) {
+                relationships[relationName] = relation;
             }
         });
         return relationships;
@@ -124,7 +130,7 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
     }
 
     setRelationships(model: TJsonaModel, relationships: TJsonaRelationships) {
-        const newNames = Object.keys(relationships).filter((propName) => !checkIsPrototypeSetterKey(propName));
+        const newNames = Object.keys(relationships).filter(checkIsSafeKey);
 
         newNames.forEach((propName) => {
             if (typeof relationships[propName] === 'function') {
@@ -134,9 +140,10 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
             }
         });
 
-        const currentNames = model[RELATIONSHIP_NAMES_PROP];
+        const storedNames = model[RELATIONSHIP_NAMES_PROP];
+        const currentNames = Array.isArray(storedNames) ? storedNames.filter(checkIsSafeKey) : [];
 
-        if (currentNames && currentNames.length) {
+        if (currentNames.length) {
             model[RELATIONSHIP_NAMES_PROP] = [...currentNames, ...newNames].filter((value, i, self) => self.indexOf(value) === i);
         } else {
             model[RELATIONSHIP_NAMES_PROP] = newNames;

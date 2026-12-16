@@ -150,7 +150,7 @@ console.log(newJson); // will output:
 }*/
 ```
 
-Keys that lead to a JavaScript prototype are never followed or copied: an `includeNames` path with a `__proto__`, `constructor` or `prototype` step is ignored, and a `__proto__` member name (never valid in JSON:API) in a body, model or redux object is dropped. Earlier versions (1.0.0–1.14.1) let such keys pollute `Object.prototype` through `includeNames` (issue #72): update to 1.14.2 or later.
+Include paths and relationship names are read as the model's own data: a relationship named `constructor` or `prototype` works like any other, a name the model does not have (`toString`, say) is ignored, and an `includeNames` path with a `__proto__` step is ignored. Wherever Jsona itself copies keys from input onto an object (model attributes and relationships, the case-switching mappers' conversion, the serializer's attributes and relationships), a `__proto__` key (never a valid JSON:API member name) is dropped. Values Jsona hands over as they are (for example nested attribute objects, `meta` and `links` with the default mapper) are not sanitized. Earlier versions (1.0.0–1.14.1) let `includeNames` paths pollute `Object.prototype` (issue #72).
 
 #### denormalizeReduxObject - creates simplified object(s) from reduxObject
 "reduxObject" - result object of [json-api-normalizer](https://github.com/yury-dymov/json-api-normalizer)

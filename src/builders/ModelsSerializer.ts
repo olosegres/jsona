@@ -11,11 +11,13 @@ import {
 
 import {
     checkIsPrototypeSetterKey,
-    checkIsSafeIncludeName,
     createIncludeNamesTree,
     createLookupObject,
     getOwnProperty,
 } from '../utils';
+
+/** A resource object's type must be a non-empty string: the object built for it always has the `type` key, so the key proves nothing. */
+const checkIsValidType = (type: unknown): boolean => typeof type === 'string' && type.length > 0;
 
 export class ModelsSerializer implements IModelsSerializer {
 
@@ -154,7 +156,7 @@ export class ModelsSerializer implements IModelsSerializer {
                 for (const relationItem of relation) {
                     const relationshipDataItem = this.buildResourceObjectPart(relationItem);
 
-                    if ('type' in relationshipDataItem) {
+                    if (checkIsValidType(relationshipDataItem.type)) {
                         relationshipData.push(relationshipDataItem);
                     } else {
                         console.error(
@@ -171,7 +173,7 @@ export class ModelsSerializer implements IModelsSerializer {
             } else if (relation) {
                 const item = this.buildResourceObjectPart(relation);
 
-                if ('type' in item) {
+                if (checkIsValidType(item.type)) {
                     relationships[k] = {
                         data: item
                     };
@@ -205,13 +207,14 @@ export class ModelsSerializer implements IModelsSerializer {
             return;
         }
 
-        // The tree may come from the caller as an object: prototype-related names are never followed.
-        const includeNames = Object.keys(includeTree).filter(checkIsSafeIncludeName);
+        // The tree may come from the caller as an object: "__proto__" is never followed; everything is read as own properties, so an
+        // include the model does not have (say "toString") is ignored instead of resolving to Object.prototype's member.
+        const includeNames = Object.keys(includeTree).filter((name) => !checkIsPrototypeSetterKey(name));
         const includeNamesLength = includeNames.length;
 
         for (let i = 0; i < includeNamesLength; i++) {
             const currentRelationName = includeNames[i];
-            const relation: TJsonaModel | Array<TJsonaModel> = modelRelationships[currentRelationName];
+            const relation: TJsonaModel | Array<TJsonaModel> = getOwnProperty(modelRelationships, currentRelationName);
 
             if (relation) {
                 if (Array.isArray(relation)) {

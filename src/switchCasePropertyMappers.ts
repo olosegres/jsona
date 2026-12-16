@@ -13,6 +13,7 @@ import {
 } from './simplePropertyMappers';
 import {
     checkIsPrototypeSetterKey,
+    checkIsSafeKey,
     isPlainObject
 } from './utils';
 
@@ -137,7 +138,8 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
             return super.setAttributes(model, attributes);
         }
 
-        Object.assign(model, this.convertToCamelCase(attributes));
+        // The filtered writer of the base mapper: whatever the conversion returns, "__proto__" is never assigned to the model.
+        super.setAttributes(model, this.convertToCamelCase(attributes));
     }
 
     setMeta(model: TJsonaModel, meta: TAnyKeyValueObject) {
@@ -156,13 +158,19 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
             return;
         }
 
-        // then change relationship names case if needed
-        model[RELATIONSHIP_NAMES_PROP].forEach((kebabName, i) => {
+        // then change the case of the relationships set just now; names listed in relationshipNames by anything else (an attribute
+        // of the same name, say) are left alone
+        const relationshipNames = model[RELATIONSHIP_NAMES_PROP];
+        Object.keys(relationships).filter(checkIsSafeKey).forEach((kebabName) => {
             const camelName = this.convertToCamelCaseString(kebabName);
-            if (camelName !== kebabName && !checkIsPrototypeSetterKey(camelName)) {
-                model[camelName] = model[kebabName];
-                delete model[kebabName];
-                model[RELATIONSHIP_NAMES_PROP][i] = camelName;
+            if (camelName === kebabName || checkIsPrototypeSetterKey(camelName)) {
+                return;
+            }
+            model[camelName] = model[kebabName];
+            delete model[kebabName];
+            const nameIndex = relationshipNames.indexOf(kebabName);
+            if (nameIndex !== -1) {
+                relationshipNames[nameIndex] = camelName;
             }
         });
     }
