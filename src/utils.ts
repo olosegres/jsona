@@ -70,6 +70,17 @@ export function checkIsValidResourceId(id: unknown): boolean {
     return id === undefined || id === null || typeof id === 'string' || typeof id === 'number';
 }
 
+/**
+ * The key of a resource by its type and id, for every lookup and cache. The type's length goes first, so no pair reads as another
+ * ("item" + "11" and "item1" + "1", or "blog" + "posts-1" and "blog-posts" + "1", used to). A number id and the same id as a string
+ * share the key, as they always did; an absent id (undefined or null) gives a key no present id can give.
+ */
+export function createResourceKey(type: unknown, id: unknown): string {
+    const typeName = String(type);
+    const typePart = `${typeName.length}:${typeName}`;
+    return id === undefined || id === null ? typePart : `${typePart}:${String(id)}`;
+}
+
 /** An object for lookups by keys that come from input: no prototype, so no key resolves to an inherited member. */
 export function createLookupObject<T = unknown>(): { [key: string]: T } {
     return Object.create(null);

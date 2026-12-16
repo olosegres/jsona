@@ -14,6 +14,7 @@ import {
     checkIsValidResourceType,
     createIncludeNamesTree,
     createLookupObject,
+    createResourceKey,
     getOwnProperty,
 } from '../utils';
 
@@ -59,7 +60,7 @@ export class ModelsSerializer implements IModelsSerializer {
         }
 
         const body: TJsonApiBody = {};
-        // Keyed by type + id from the models: no prototype, so "__pro" + "to__" is an ordinary key.
+        // Keyed by type and id from the models: no prototype, so no key resolves to an inherited member.
         const uniqueIncluded: TJsonaUniqueIncluded = createLookupObject<TJsonApiData>();
 
         if (stuff && Array.isArray(stuff)) {
@@ -242,12 +243,13 @@ export class ModelsSerializer implements IModelsSerializer {
             return;
         }
 
-        let includeKey = type + id;
+        let includeKey = createResourceKey(type, id);
 
         if (!id || !builtIncluded[includeKey]) {
             // create data by current entity if such included is not yet created
             if (includeKey in builtIncluded) {
-                includeKey += this.buildIncludedIndex;
+                // another model without id: a numbered key, which no type and id give (theirs start with the type's length)
+                includeKey = `#${this.buildIncludedIndex}:${includeKey}`;
                 this.buildIncludedIndex += 1;
             }
             builtIncluded[includeKey] = this.buildDataByModel(relationModel);

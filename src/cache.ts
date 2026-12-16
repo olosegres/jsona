@@ -1,7 +1,7 @@
 import {
     IDeserializeCache, TAnyKeyValueObject, TJsonaModel, TJsonApiData, TResourceIdObj
 } from './JsonaTypes';
-import { createLookupObject } from './utils';
+import { createLookupObject, createResourceKey } from './utils';
 
 
 export function jsonStringify(json: TAnyKeyValueObject): string {
@@ -42,17 +42,17 @@ export class DeserializeCache implements IDeserializeCache {
             return;
         }
 
-        let resourcePart = resourceIdObject ? `${resourceIdObject.type}-${resourceIdObject.id}` : '';
+        // A JSON array of the parts: no type, id or meta can run into the next part and read as another resource's key.
+        const keyParts = [createResourceKey(data.type, data.id), data.meta ? jsonStringify(data.meta) : ''];
 
-        if (resourceIdObject?.meta) {
-            resourcePart += `-${jsonStringify(resourceIdObject.meta)}`;
+        if (resourceIdObject) {
+            keyParts.push(
+                createResourceKey(resourceIdObject.type, resourceIdObject.id),
+                resourceIdObject.meta ? jsonStringify(resourceIdObject.meta) : '',
+            );
         }
 
-        if (data.meta) {
-            return `${data.type}-${data.id}-${jsonStringify(data.meta)}-${resourcePart}`;
-        }
-
-        return `${data.type}-${data.id}-${resourcePart}`;
+        return JSON.stringify(keyParts);
     }
 
 }

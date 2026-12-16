@@ -14,6 +14,7 @@ import {
     checkIsValidResourceId,
     checkIsValidResourceType,
     createLookupObject,
+    createResourceKey,
     omitReservedMembers,
 } from '../utils';
 import { jsonStringify } from '../cache';
@@ -284,7 +285,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
         if (this.preferNestedDataFromData) {
             const dataObject = this.buildDataInObject();
-            const dataItemFromData = dataObject[type + id];
+            const dataItemFromData = dataObject[createResourceKey(type, id)];
 
             if (dataItemFromData) {
                 return dataItemFromData;
@@ -292,7 +293,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
         }
 
         const includedObject = this.buildIncludedInObject();
-        const dataItemFromIncluded = includedObject[type + id];
+        const dataItemFromIncluded = includedObject[createResourceKey(type, id)];
 
         if (dataItemFromIncluded) {
             return dataItemFromIncluded;
@@ -300,7 +301,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
         if (!this.preferNestedDataFromData) {
             const dataObject = this.buildDataInObject();
-            const dataItemFromData = dataObject[type + id];
+            const dataItemFromData = dataObject[createResourceKey(type, id)];
 
             if (dataItemFromData) {
                 return dataItemFromData;
@@ -312,7 +313,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
     buildDataInObject(): { [key: string]: TJsonApiData } {
         if (!this.dataInObject) {
-            // Keyed by type + id from the input: no prototype, so no key resolves to an inherited member.
+            // Keyed by type and id from the input: no prototype, so no key resolves to an inherited member.
             this.dataInObject = createLookupObject<TJsonApiData>();
 
             const { data } = this.body;
@@ -320,7 +321,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
             for (const item of items) {
                 if (checkIsObject(item)) {
-                    this.dataInObject[item.type + item.id] = item;
+                    this.dataInObject[createResourceKey(item.type, item.id)] = item;
                 }
             }
         }
@@ -337,7 +338,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
             if (Array.isArray(included)) {
                 for (const item of included) {
                     if (checkIsObject(item)) {
-                        this.includedInObject[item.type + item.id] = item;
+                        this.includedInObject[createResourceKey(item.type, item.id)] = item;
                     }
                 }
             }

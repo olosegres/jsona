@@ -6,7 +6,8 @@
 import { describe, it } from 'node:test';
 import { expect } from 'chai';
 import Jsona, { JsonPropertiesMapper, SwitchCaseJsonMapper } from '../src';
-import type { TJsonaModel } from '../src/JsonaTypes';
+import { DeserializeCache } from '../src/cache';
+import type { TJsonaModel, TJsonApiData } from '../src/JsonaTypes';
 
 const deserializeErrorPattern = /^Jsona can not deserialize/;
 
@@ -223,5 +224,81 @@ describe('deserialize: type and id follow JSON:API', () => {
             const reduxObject = { comment: { 5: { id: { $ne: null } } } } as never;
             expect(() => new Jsona().denormalizeReduxObject({ reduxObject, entityType: 'comment', entityIds: '5' })).to.throw(Error, /^Jsona can not denormalize/);
         });
+    });
+});
+
+describe('type + id keys never collide', () => {
+    it('resolves linkages to item/11 and item1/1 to their own included resources', () => {
+        const model = new Jsona().deserialize({
+            data: {
+                type: 'cart', id: '1',
+                relationships: { first: { data: { type: 'item', id: '11' } }, second: { data: { type: 'item1', id: '1' } } },
+            },
+            included: [{ type: 'item', id: '11', attributes: { name: 'eleven' } }, { type: 'item1', id: '1', attributes: { name: 'one' } }],
+        }) as TJsonaModel;
+
+        expect(model.first.name).to.equal('eleven');
+        expect(model.second.name).to.equal('one');
+    });
+
+    it('builds separate models for blog/posts-1 and blog-posts/1', () => {
+        const models = new Jsona().deserialize({
+            data: [{ type: 'blog', id: 'posts-1', attributes: { n: 1 } }, { type: 'blog-posts', id: '1', attributes: { n: 2 } }],
+        }) as TJsonaModel[];
+
+        expect(models).to.deep.equal([{ type: 'blog', id: 'posts-1', n: 1 }, { type: 'blog-posts', id: '1', n: 2 }]);
+    });
+
+    it('gives blog/posts-1 and blog-posts/1 distinct cache keys', () => {
+        const cache = new DeserializeCache();
+        const first: TJsonApiData = { type: 'blog', id: 'posts-1' };
+        const second: TJsonApiData = { type: 'blog-posts', id: '1' };
+        expect(cache.createCacheKey(first)).to.not.equal(cache.createCacheKey(second));
+    });
+
+    it('serializes both item/11 and item1/1 into included', () => {
+        const body = new Jsona().serialize({
+            stuff: {
+                type: 'cart', id: '1',
+                first: { type: 'item', id: '11', name: 'eleven' },
+                second: { type: 'item1', id: '1', name: 'one' },
+                relationshipNames: ['first', 'second'],
+            },
+            includeNames: ['first', 'second'],
+        });
+
+        expect(body.included).to.deep.equal([
+            { type: 'item', id: '11', attributes: { name: 'eleven' } },
+            { type: 'item1', id: '1', attributes: { name: 'one' } },
+        ]);
+    });
+
+    it('keeps an included model whose id looks like the number given to a repeated empty id', () => {
+        const body = new Jsona().serialize({
+            stuff: {
+                type: 'cart', id: '1',
+                drafts: [{ type: 'item', id: '', name: 'draft 1' }, { type: 'item', id: '', name: 'draft 2' }],
+                other: { type: 'item', id: '0', name: 'real' },
+                relationshipNames: ['drafts', 'other'],
+            },
+            includeNames: ['drafts', 'other'],
+        });
+
+        expect(body.included.map((item) => item.attributes.name)).to.deep.equal(['draft 1', 'draft 2', 'real']);
+    });
+
+    it('denormalizes blog/posts-1 and blog-posts/1 into their own models', () => {
+        const model = new Jsona().denormalizeReduxObject({
+            reduxObject: {
+                feed: { 1: { id: '1', relationships: { a: { data: { type: 'blog', id: 'posts-1' } }, b: { data: { type: 'blog-posts', id: '1' } } } } },
+                blog: { 'posts-1': { id: 'posts-1', attributes: { n: 1 } } },
+                'blog-posts': { 1: { id: '1', attributes: { n: 2 } } },
+            } as never,
+            entityType: 'feed',
+            entityIds: '1',
+        }) as TJsonaModel;
+
+        expect(model.a.n).to.equal(1);
+        expect(model.b.n).to.equal(2);
     });
 });

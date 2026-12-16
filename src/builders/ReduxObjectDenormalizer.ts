@@ -13,6 +13,7 @@ import {
     checkIsReservedMemberName,
     checkIsValidResourceId,
     createLookupObject,
+    createResourceKey,
     getOwnProperty,
     omitReservedMembers,
 } from '../utils';
@@ -108,7 +109,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
         }
 
         // checks for built model in cachedModels is a protection from creating models on recursive relationships
-        const entityKey = `${type}-${id}`;
+        const entityKey = createResourceKey(type, id);
         let model = this.cachedModels[entityKey];
 
         if (!model) {
