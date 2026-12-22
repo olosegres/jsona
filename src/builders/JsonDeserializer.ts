@@ -11,6 +11,7 @@ import {
     SwitchCaseJsonMapperOptionsType,
 } from '../JsonaTypes.js';
 import {
+    checkHasMembersToBuild,
     checkIsPrototypeSetterKey,
     checkIsScalar,
     checkIsValidResourceId,
@@ -113,9 +114,6 @@ const countCharacters = (value: unknown): number => {
     }
     return String(value).length;
 };
-
-/** Whether the deserializer keeps the models of a resource, so that a link to it costs a lookup, not a new model. */
-const checkHasMembersToBuild = (data: TJsonApiData): boolean => Boolean(data.attributes || data.relationships);
 
 /**
  * The work of building one more model of a resource. Each repeated parent also repeats its children's lookups, even on cache hits.

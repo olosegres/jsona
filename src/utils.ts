@@ -43,6 +43,8 @@ export function getModelIdentity(model: TJsonaModel): unknown[] {
     return reservedMemberNames.map((name) => Object.getOwnPropertyDescriptor(model, name)?.value);
 }
 
+type TResourceMembers = Pick<TJsonApiData, 'attributes' | 'relationships'>;
+
 /**
  * Warns, once, when an attribute or relationship named `type` or `id` replaced the model's own. Judged by the model itself, so a
  * custom mapper that puts the value elsewhere gets no warning. Quotes nothing from the body, which may hold personal data.
@@ -51,7 +53,7 @@ export function getModelIdentity(model: TJsonaModel): unknown[] {
 export function warnIfIdentityReplaced(
     model: TJsonaModel,
     identity: unknown[],
-    { attributes, relationships }: Pick<TJsonApiData, 'attributes' | 'relationships'>,
+    { attributes, relationships }: TResourceMembers,
 ): void {
     if (isReservedNameWarningShown) {
         return;
@@ -70,6 +72,11 @@ export function warnIfIdentityReplaced(
         + 'names, so the payload breaks the specification. In jsona 2.0 the model will keep its own type and id, and the properties '
         + 'mapper will get the clashing value instead. This warning is shown once.'
     );
+}
+
+/** Whether the deserializer keeps the models of a resource, so that a link to it costs a lookup, not a new model. */
+export function checkHasMembersToBuild({ attributes, relationships }: TResourceMembers): boolean {
+    return Boolean(attributes || relationships);
 }
 
 /** What serialize requires of a resource object's `type`: a non-empty string. */

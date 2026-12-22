@@ -550,6 +550,54 @@ describe('type + id keys never collide', () => {
         expect(cache.createCacheKey(first)).to.not.equal(cache.createCacheKey(second));
     });
 
+    it('gives equal cache keys only for equal types, ids and metas of a resource and its linkage', () => {
+        const cache = new DeserializeCache();
+        // separators and digits of the keys themselves, where one part could pass for the end of another
+        const texts = ['1', '11', '1:1', '|', '0|1', ',0|1', '1:1:1', '0,0|1:1'];
+        const metas = [undefined, { n: 1 }, { n: 2 }];
+        const identities = texts.flatMap((type) => texts.map((id) => ({ type, id })));
+        const contentByKey = new Map<string, string>();
+        const checkKey = (data: TJsonApiData, linkage?: TJsonApiData) => {
+            const key = cache.createCacheKey(data, linkage as Parameters<DeserializeCache['createCacheKey']>[1]);
+            const content = JSON.stringify([data.type, data.id, data.meta, linkage?.type, linkage?.id, linkage?.meta]);
+            expect(contentByKey.get(key) ?? content).to.equal(content);
+            contentByKey.set(key, content);
+        };
+        for (const identity of identities) {
+            for (const meta of metas) {
+                // with attributes the key is remembered, without them it is not
+                for (const data of [{ ...identity, meta }, { ...identity, meta, attributes: {} }]) {
+                    checkKey(data);
+                    for (const linkageMeta of metas) {
+                        for (const linkageIdentity of identities) checkKey(data, { ...linkageIdentity, meta: linkageMeta });
+                    }
+                }
+            }
+        }
+        expect(contentByKey.size).to.equal(identities.length * metas.length * (1 + identities.length * metas.length));
+    });
+
+    it('gives distinct cache keys when the end of an id could pass for the start of the linkage', () => {
+        const cache = new DeserializeCache();
+        const first = cache.createCacheKey({ type: 'a', id: '1' }, { type: 't:ttttttttt', id: '9' });
+        const second = cache.createCacheKey({ type: 'a', id: '11' }, { type: 't', id: 'ttttttttt:9' });
+        expect(first).to.not.equal(second);
+    });
+
+    it('gives a number and the same digits as a string one key, and a resource object changed since a new one', () => {
+        const cache = new DeserializeCache();
+        const data: TJsonApiData = { type: 'item', id: 1, attributes: {} };
+        const key = cache.createCacheKey(data, { type: 'item', id: 1 });
+        expect(cache.createCacheKey(data, { type: 'item', id: '1' })).to.equal(key);
+        expect(cache.createCacheKey({ ...data, id: '1' }, { type: 'item', id: '1' })).to.equal(key);
+
+        data.id = 2;
+        expect(cache.createCacheKey(data, { type: 'item', id: 2 })).to.equal(cache.createCacheKey({ ...data }, { type: 'item', id: 2 }));
+        expect(cache.createCacheKey(data, { type: 'item', id: 2 })).to.not.equal(key);
+        data.type = 'other';
+        expect(cache.createCacheKey(data, { type: 'other', id: 2 })).to.not.equal(cache.createCacheKey(data, { type: 'item', id: 2 }));
+    });
+
     it('serializes both item/11 and item1/1 into included', () => {
         const body = new Jsona().serialize({
             stuff: {
