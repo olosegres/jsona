@@ -48,6 +48,17 @@
       },
       "default": "./lib/index.js"
     },
+    "./lib/*.js": {
+      "import": {
+        "types": "./lib/*.d.ts",
+        "default": "./lib/*.js"
+      },
+      "require": {
+        "types": "./lib/*.d.cts",
+        "default": "./lib/*.cjs"
+      },
+      "default": "./lib/*.js"
+    },
     "./lib/*": {
       "import": {
         "types": "./lib/*.d.ts",
@@ -58,10 +69,12 @@
         "default": "./lib/*.cjs"
       },
       "default": "./lib/*.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "main": "lib/index.cjs",
   "module": "lib/index.js",
+  "react-native": "lib/index.js",
   "types": "lib/index.d.ts",
   "files": [
     "lib",

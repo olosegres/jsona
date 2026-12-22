@@ -2,7 +2,7 @@
 // published builds the way an application would: through the manifest's `import` and `require` entries.
 // Plain ESM so it may use `import.meta` and `import()`, which the repo's ES2015 TypeScript target rejects.
 import { execFileSync } from 'node:child_process';
-import { cpSync, readFileSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,4 +26,16 @@ export const buildAndLoadPublishedEntries = async (dir) => {
     const esm = await importFile(join(dir, rootExports.import.default));
     const cjs = createRequire(join(dir, 'package.json'))(join(dir, rootExports.require.default));
     return { esm, cjs };
+};
+
+/**
+ * Packs the built package as `npm publish` does and unpacks it, so files missing from the tarball are missing here too.
+ * @param {string} packageDir a folder buildAndLoadPublishedEntries has built in
+ * @param {string} targetDir where to put the package's files
+ */
+export const unpackPackage = (packageDir, targetDir) => {
+    const run = (command, args, cwd) => execFileSync(command, args, { cwd, stdio: 'pipe', encoding: 'utf8' });
+    const [{ filename }] = JSON.parse(run('npm', ['pack', '--json', '--ignore-scripts'], packageDir));
+    mkdirSync(targetDir, { recursive: true });
+    run('tar', ['-xzf', join(packageDir, filename), '-C', targetDir, '--strip-components=1'], packageDir);
 };

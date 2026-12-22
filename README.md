@@ -228,7 +228,7 @@ The types, the built-in mappers and the helpers for lazy relationships are expor
 import { JsonPropertiesMapper, defineRelationGetter, RELATIONSHIP_NAMES_PROP } from 'jsona';
 import type { IJsonPropertiesMapper, IModelPropertiesMapper, IDeserializeCache, TJsonApiBody, TJsonaModel } from 'jsona';
 ```
-Deep imports such as `jsona/lib/JsonaTypes` and `jsona/lib/simplePropertyMappers` (no file extension) work too.
+Deep imports such as `jsona/lib/JsonaTypes` and `jsona/lib/simplePropertyMappers.js` (with or without `.js`) work too.
 
 The package ships ES2015 classes. A subclass of a mapper must be compiled for ES2015 or later (TypeScript `target`, Babel presets): compiled to ES5, it throws `Class constructor … cannot be invoked without 'new'`.
 

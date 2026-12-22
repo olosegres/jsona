@@ -1,6 +1,8 @@
 import Jsona from './Jsona.js';
 import ModelsSerializer from './builders/ModelsSerializer.js';
 import JsonDeserializer from './builders/JsonDeserializer.js';
+import ReduxObjectDenormalizer from './builders/ReduxObjectDenormalizer.js';
+import { DeserializeCache } from './cache.js';
 import {ModelPropertiesMapper, JsonPropertiesMapper, defineRelationGetter, RELATIONSHIP_NAMES_PROP} from './simplePropertyMappers.js';
 import {SwitchCaseModelMapper, SwitchCaseJsonMapper} from './switchCasePropertyMappers.js';
 
@@ -11,6 +13,8 @@ export {
     Jsona,
     ModelsSerializer,
     JsonDeserializer,
+    ReduxObjectDenormalizer,
+    DeserializeCache,
     ModelPropertiesMapper,
     JsonPropertiesMapper,
     SwitchCaseModelMapper,

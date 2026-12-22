@@ -7,12 +7,12 @@
  */
 import { after, before, describe, it } from 'node:test';
 import { expect } from 'chai';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
-import { buildAndLoadPublishedEntries, importFile } from './publishedBuilds.mjs';
+import { buildAndLoadPublishedEntries, importFile, unpackPackage } from './publishedBuilds.mjs';
 import type { TJsonaModel } from '../src/JsonaTypes';
 
 /** One published build's exports; both builds export what src/index.ts does. */
@@ -70,10 +70,15 @@ describe('deserialize with a mapper from the other published build', () => {
 const RUNTIME_IMPORTS = [
     ['jsona', 'defineRelationGetter'],
     ['jsona', 'RELATIONSHIP_NAMES_PROP'],
+    ['jsona', 'ReduxObjectDenormalizer'],
+    ['jsona', 'DeserializeCache'],
     ['jsona/lib/simplePropertyMappers', 'defineRelationGetter'],
     ['jsona/lib/simplePropertyMappers', 'RELATIONSHIP_NAMES_PROP'],
     ['jsona/lib/switchCasePropertyMappers', 'SwitchCaseJsonMapper'],
     ['jsona/lib/builders/ReduxObjectDenormalizer', 'default'],
+    ['jsona/lib/builders/ReduxObjectDenormalizer.js', 'default'],
+    ['jsona/lib/index.js', 'default'],
+    ['jsona/lib/cache', 'DeserializeCache'],
 ] as const;
 
 /** A consumer written as the README's "Customize" section asks: its own mapper typed with the public interfaces. */
@@ -99,6 +104,7 @@ export const createModels = () => new Jsona().deserialize(body);
 `;
 
 const ROOT_SPECIFIERS = { root: 'jsona', types: 'jsona', mappers: 'jsona' };
+const DEEP_JS_SPECIFIERS = { root: 'jsona/lib/index.js', types: 'jsona/lib/JsonaTypes.js', mappers: 'jsona/lib/simplePropertyMappers.js' };
 const DEEP_SPECIFIERS = { root: 'jsona', types: 'jsona/lib/JsonaTypes', mappers: 'jsona/lib/simplePropertyMappers' };
 
 /** module + moduleResolution pairs; a `.mts` file is an ES module and a `.cts` file a CommonJS one under node16 / nodenext. */
@@ -131,13 +137,12 @@ const getConsumerDiagnostics = (file: string, module: ts.ModuleKind, moduleResol
 };
 
 describe('public API importable from the published package', () => {
-    /** An application folder whose node_modules/jsona is the built package. */
+    /** An application folder with the packed tarball unpacked in node_modules/jsona, as npm installs it. */
     let appDir: string;
 
     before(() => {
         appDir = join(dir, 'app');
-        mkdirSync(join(appDir, 'node_modules'), { recursive: true });
-        symlinkSync(dir, join(appDir, 'node_modules', 'jsona'), 'dir');
+        unpackPackage(dir, join(appDir, 'node_modules', 'jsona'));
         writeFileSync(join(appDir, 'package.json'), JSON.stringify({ name: 'app', private: true }));
     });
 
@@ -161,6 +166,13 @@ describe('public API importable from the published package', () => {
         expect(Object.keys(await importFromApp('jsona/lib/JsonaTypes', 'importTypes'))).to.deep.equal([]);
     });
 
+    it('package.json can be read, and names an ES module for React Native: older Metro does not resolve .cjs files', () => {
+        const requireFromApp = createRequire(join(appDir, 'index.cjs'));
+        const reactNativeEntry = requireFromApp('jsona/package.json')['react-native'];
+        expect(reactNativeEntry).to.match(/\.js$/);
+        expect(existsSync(join(appDir, 'node_modules', 'jsona', reactNativeEntry))).to.equal(true);
+    });
+
     it('both builds export defineRelationGetter and RELATIONSHIP_NAMES_PROP from the root', () => {
         for (const build of builds) {
             expect(build.RELATIONSHIP_NAMES_PROP).to.equal('relationshipNames');
@@ -170,10 +182,17 @@ describe('public API importable from the published package', () => {
 
     for (const [resolutionName, module, moduleResolution, extensions] of RESOLUTIONS) {
         for (const extension of extensions) {
-            for (const [label, specifiers] of [['the root', ROOT_SPECIFIERS], ['jsona/lib/*', DEEP_SPECIFIERS]] as const) {
+            it(`TypeScript ${resolutionName}, a ${extension} file: a wrong use is an error, so the types are not any`, () => {
+                const file = join(appDir, `wrongUse-${resolutionName}${extension}`);
+                writeFileSync(file, "import { Jsona } from 'jsona';\nexport const wrong: number = new Jsona().serialize({ stuff: { type: 'a' } });\n");
+                const diagnostics = getConsumerDiagnostics(file, module, moduleResolution);
+                expect(diagnostics).to.have.length(1);
+                expect(diagnostics[0]).to.include("TS2322 Type 'TJsonApiBody' is not assignable to type 'number'");
+            });
+
+            for (const [label, specifiers] of [['the root', ROOT_SPECIFIERS], ['jsona/lib/*', DEEP_SPECIFIERS], ['jsona/lib/*.js', DEEP_JS_SPECIFIERS]] as const) {
                 it(`TypeScript ${resolutionName}, a ${extension} file: types, defineRelationGetter and Jsona from ${label}`, () => {
-                    const caseDir = join(appDir, `${resolutionName}-${extension.slice(1)}-${label === 'the root' ? 'root' : 'deep'}`);
-                    mkdirSync(caseDir);
+                    const caseDir = mkdtempSync(join(appDir, 'consumer-'));
                     const file = join(caseDir, `consumer${extension}`);
                     writeFileSync(file, createConsumerSource(specifiers));
                     expect(getConsumerDiagnostics(file, module, moduleResolution)).to.deep.equal([]);
