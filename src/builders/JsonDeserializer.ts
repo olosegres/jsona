@@ -18,8 +18,8 @@ import {
     createLookupObject,
     createMetaKey,
     createResourceKey,
-    getModelIdentity,
     getOwnProperty,
+    getReplaceableIdentity,
     isPlainObject,
     warnIfIdentityReplaced,
 } from '../utils.js';
@@ -62,7 +62,10 @@ const countLongString = (value: unknown): number => (typeof value === 'string' ?
 type TBuiltResource = {
     /** Counted when the resource is built a second time: most never are. */
     work?: number;
-    modelsByLinkageMeta: Map<unknown, TJsonaModel>;
+    /** The first model is kept apart: most resources never get another, and a Map for each would slow every body down. */
+    firstModel?: TJsonaModel;
+    firstMetaKey?: unknown;
+    otherModels?: Map<unknown, TJsonaModel>;
 };
 
 type TCaseConversion = Required<Pick<SwitchCaseJsonMapperOptionsType, 'camelizeAttributes' | 'camelizeRelationships' | 'camelizeMeta'>>;
@@ -294,7 +297,26 @@ export class JsonDeserializer implements IJsonaDeserializer {
     }
 
     protected getBuiltModel(data: TJsonApiData, resourceIdObj?: TResourceIdObj): TJsonaModel | undefined {
-        return this.builtResources.get(data)?.modelsByLinkageMeta.get(this.getLinkageMetaKey(data, resourceIdObj));
+        const builtResource = this.builtResources.get(data);
+
+        if (!builtResource?.firstModel) {
+            return undefined;
+        }
+
+        const metaKey = this.getLinkageMetaKey(data, resourceIdObj);
+
+        return builtResource.firstMetaKey === metaKey ? builtResource.firstModel : builtResource.otherModels?.get(metaKey);
+    }
+
+    protected addBuiltModel(builtResource: TBuiltResource, metaKey: unknown, model: TJsonaModel): void {
+        if (!builtResource.firstModel) {
+            builtResource.firstModel = model;
+            builtResource.firstMetaKey = metaKey;
+            return;
+        }
+
+        builtResource.otherModels ??= new Map();
+        builtResource.otherModels.set(metaKey, model);
     }
 
     /** Counts the work, then creates an empty model and registers it in the cache and among the built ones. */
@@ -312,16 +334,16 @@ export class JsonDeserializer implements IJsonaDeserializer {
         this.dc.handleModel(model, data, resourceIdObj);
 
         if (hasMembersToBuild) {
-            builtResource.modelsByLinkageMeta.set(this.getLinkageMetaKey(data, resourceIdObj), model);
+            this.addBuiltModel(builtResource, this.getLinkageMetaKey(data, resourceIdObj), model);
         }
 
         return model;
     }
 
-    /** Sets everything but relationships. Returns the model's identity as it was before the attributes. */
-    protected setMembers(model: TJsonaModel, data: TJsonApiData, resourceIdObj?: TResourceIdObj): unknown[] {
+    /** Sets everything but relationships. Returns getReplaceableIdentity as it was before the attributes. */
+    protected setMembers(model: TJsonaModel, data: TJsonApiData, resourceIdObj?: TResourceIdObj): unknown[] | undefined {
         this.pm.setId(model, data.id);
-        const identity = getModelIdentity(model);
+        const identity = getReplaceableIdentity(model, data);
 
         if (data.attributes) {
             this.pm.setAttributes(model, data.attributes);
@@ -360,7 +382,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
     protected countNewModel = (item: TResourceIdObj): number => (checkHasMembersToBuild(this.findLinkedData(item)) ? 0 : NEW_MODEL_WORK);
 
     protected countFirstModel(data: TJsonApiData): TBuiltResource {
-        const builtResource: TBuiltResource = { modelsByLinkageMeta: new Map() };
+        const builtResource: TBuiltResource = {};
         this.builtResources.set(data, builtResource);
         this.firstModelsToCount.push(data);
         return builtResource;
@@ -394,11 +416,16 @@ export class JsonDeserializer implements IJsonaDeserializer {
     }
 
     buildRelationsByData(data: TJsonApiData, model: TJsonaModel): TJsonaRelationships | null {
-        const readyRelations = {};
         const { relationships } = data;
+
+        if (!relationships) {
+            return null;
+        }
+
+        const readyRelations = {};
         // a resource built for the first time, as most are, reads its links once: remembering them would only cost
         const isBuiltAgain = this.builtResources.get(data)?.work !== undefined;
-        const names = relationships ? Object.keys(relationships) : [];
+        const names = Object.keys(relationships);
 
         // Indexed loops and few locals: this frame and buildModelByData's alternate once per link of a chain, so their size decides
         // how long a chain can be.
@@ -481,9 +508,11 @@ export class JsonDeserializer implements IJsonaDeserializer {
     }
 
     buildDataFromIncludedOrData(id: string | number, type: string): TJsonApiData {
+        // one string for both maps: it is hashed once
+        const publicKey = createPublicKey(type, id);
         const found = this.preferNestedDataFromData
-            ? this.findInData(type, id) || this.findInIncluded(type, id)
-            : this.findInIncluded(type, id) || this.findInData(type, id);
+            ? this.findInData(publicKey, type, id) || this.findInIncluded(publicKey, type, id)
+            : this.findInIncluded(publicKey, type, id) || this.findInData(publicKey, type, id);
 
         return found || { id: id, type: type };
     }
@@ -508,14 +537,18 @@ export class JsonDeserializer implements IJsonaDeserializer {
         return Array.isArray(data) ? data : [data];
     }
 
-    protected findInData(type: string, id: string | number): TJsonApiData | undefined {
-        return this.findResource(this.buildDataInObject(), type, id, () =>
-            this.collisionFreeData ??= createResourcesByKey(this.getDataItems(), createResourceKey));
+    protected getCollisionFreeData = (): TResourcesByKey =>
+        this.collisionFreeData ??= createResourcesByKey(this.getDataItems(), createResourceKey);
+
+    protected getCollisionFreeIncluded = (): TResourcesByKey =>
+        this.collisionFreeIncluded ??= createResourcesByKey(this.body.included, createResourceKey);
+
+    protected findInData(publicKey: string, type: string, id: string | number): TJsonApiData | undefined {
+        return this.findResource(this.buildDataInObject(), publicKey, type, id, this.getCollisionFreeData);
     }
 
-    protected findInIncluded(type: string, id: string | number): TJsonApiData | undefined {
-        return this.findResource(this.buildIncludedInObject(), type, id, () =>
-            this.collisionFreeIncluded ??= createResourcesByKey(this.body.included, createResourceKey));
+    protected findInIncluded(publicKey: string, type: string, id: string | number): TJsonApiData | undefined {
+        return this.findResource(this.buildIncludedInObject(), publicKey, type, id, this.getCollisionFreeIncluded);
     }
 
     /**
@@ -524,11 +557,13 @@ export class JsonDeserializer implements IJsonaDeserializer {
      */
     protected findResource(
         publicMap: TResourcesByKey,
+        publicKey: string,
         type: string,
         id: string | number,
         getCollisionFreeMap: () => TResourcesByKey,
     ): TJsonApiData | undefined {
-        const candidate = getOwnProperty<TJsonApiData>(publicMap, createPublicKey(type, id));
+        // a map without a prototype, as createResourcesByKey makes them, has nothing to inherit: one lookup instead of two
+        const candidate = Object.getPrototypeOf(publicMap) === null ? publicMap[publicKey] : getOwnProperty<TJsonApiData>(publicMap, publicKey);
 
         if (!candidate || (candidate.type === type && candidate.id === id)) {
             return candidate;

@@ -348,6 +348,21 @@ describe('repeated links cost little and the allowance follows the work', () => 
         expect(stringifyCalls).to.be.at.most(2 * 801 + 10);
     });
 
+    it('builds one model per linkage meta of a resource when the cache keeps nothing', () => {
+        class EmptyCache extends DeserializeCache {
+            getCachedModel() { return null; }
+        }
+        const links = [1, 2, 3, 2, 3, 1].map((n) => ({ type: 'item', id: '1', meta: { n } }));
+        const model = new Jsona({ DeserializeCache: EmptyCache }).deserialize({
+            data: { type: 'cart', id: '1', relationships: { items: { data: links } } },
+            included: [{ type: 'item', id: '1', attributes: { name: 'one' } }],
+        }) as TJsonaModel;
+        const [first, second, third, ...repeated] = model.items;
+        expect(new Set([first, second, third]).size).to.equal(3);
+        expect(repeated.map((item: TJsonaModel) => [first, second, third].indexOf(item))).to.deep.equal([1, 2, 0]);
+        expect(third.resourceIdObjMeta).to.deep.equal({ n: 3 });
+    });
+
     it('asks the cache once per link object for a resource built again and again, and remembers nothing for one built once', () => {
         let cacheLookups = 0;
         class CountingCache extends DeserializeCache {

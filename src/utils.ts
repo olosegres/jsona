@@ -39,23 +39,37 @@ const reservedMemberNames = ['type', 'id'];
 let isReservedNameWarningShown = false;
 
 /** The model's own `type` and `id` values; a lazy relationship getter reads as undefined and is not run. */
-export function getModelIdentity(model: TJsonaModel): unknown[] {
+function getModelIdentity(model: TJsonaModel): unknown[] {
     return reservedMemberNames.map((name) => Object.getOwnPropertyDescriptor(model, name)?.value);
 }
 
 type TResourceMembers = Pick<TJsonApiData, 'attributes' | 'relationships'>;
 
+function checkHasReservedName(members: unknown): boolean {
+    return Boolean(members) && typeof members === 'object'
+        && (Object.prototype.hasOwnProperty.call(members, 'type') || Object.prototype.hasOwnProperty.call(members, 'id'));
+}
+
+/**
+ * The model's identity for warnIfIdentityReplaced, or undefined when there is nothing to warn about: no attribute or relationship is
+ * named `type` or `id`, as in almost every resource, or the warning was shown. Reading it for each resource slowed large bodies down.
+ */
+export function getReplaceableIdentity(model: TJsonaModel, { attributes, relationships }: TResourceMembers): unknown[] | undefined {
+    const isReplaceable = !isReservedNameWarningShown && (checkHasReservedName(attributes) || checkHasReservedName(relationships));
+    return isReplaceable ? getModelIdentity(model) : undefined;
+}
+
 /**
  * Warns, once, when an attribute or relationship named `type` or `id` replaced the model's own. Judged by the model itself, so a
  * custom mapper that puts the value elsewhere gets no warning. Quotes nothing from the body, which may hold personal data.
- * @param identity getModelIdentity of the model before its attributes and relationships were set
+ * @param identity getReplaceableIdentity of the model before its attributes and relationships were set
  */
 export function warnIfIdentityReplaced(
     model: TJsonaModel,
-    identity: unknown[],
+    identity: unknown[] | undefined,
     { attributes, relationships }: TResourceMembers,
 ): void {
-    if (isReservedNameWarningShown) {
+    if (!identity || isReservedNameWarningShown) {
         return;
     }
     const currentIdentity = getModelIdentity(model);
