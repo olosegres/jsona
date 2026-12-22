@@ -26,15 +26,15 @@ import {
 /**
  * Repeated models may copy fields, convert nested values and resolve linkages. m linkages with distinct meta to one resource of
  * width w cost m × w, quadratic in the body: a few hundred KB could block a server for seconds or exhaust its memory. So their work may
- * not exceed the larger of the floor and the factor times the work of all first models. A unit is about 0.3 µs; a link that creates a
- * model costs NEW_MODEL_WORK units, measured at about six times a link to a model already built.
- * - The floor, about half a second, allows one group of 1370 members, each linking it with its own meta.
+ * not exceed the larger of the floor and the factor times the work of all first models. A unit is about 0.3 µs, a link to a model
+ * already built; a link that creates a model each time costs NEW_MODEL_WORK units, measured at about ten times as much.
+ * - The floor, about half a second, allows one group of 1370 members, each linking it with its own meta, whatever else the body holds.
  * - The factor bounds how many times, on average, a resource is built again: 800 users in 8 groups need 280.
  * TDeserializeOptions.repeatedModelsWorkLimit replaces both.
  */
 const REPEATED_MODELS_WORK_FLOOR = 1900000;
 const REPEATED_MODELS_WORK_FACTOR = 300;
-const NEW_MODEL_WORK = 6;
+const NEW_MODEL_WORK = 12;
 
 /**
  * Resolving a linkage or converting a field name costs about the same as copying a field, until its strings are long: a unit more per
@@ -162,6 +162,11 @@ export class JsonDeserializer implements IJsonaDeserializer {
     protected metaKeys = new WeakMap<object, unknown>();
     /** The resource each link object leads to: a resource built again repeats its links, but not their lookups. */
     protected linkedData = new WeakMap<object, TJsonApiData>();
+    /**
+     * The model each link object gave when its resource was built again, for links to resources with attributes or relationships:
+     * the deserializer keeps their models, so asking the cache again would give the same one.
+     */
+    protected linkedModels = new WeakMap<object, TJsonaModel>();
     /** Collision-free indexes, built only when two resources share a public key. */
     protected collisionFreeData?: TResourcesByKey;
     protected collisionFreeIncluded?: TResourcesByKey;
@@ -357,6 +362,8 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
     buildRelationsByData(data: TJsonApiData, model: TJsonaModel): TJsonaRelationships | null {
         const readyRelations = {};
+        // a resource built for the first time, as most are, reads its links once: remembering them would only cost
+        const isBuiltAgain = this.builtResources.get(data)?.work !== undefined;
 
         // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype.
         for (const k of Object.keys(data.relationships || {})) {
@@ -366,17 +373,37 @@ export class JsonDeserializer implements IJsonaDeserializer {
                 continue;
             }
 
-            if (Array.isArray(relation.data)) {
-                readyRelations[k] = [];
+            const linkage = relation.data;
+            const isList = Array.isArray(linkage);
 
-                for (let i = 0; i < relation.data.length; i++) {
-                    if (relation.data[i]) {
-                        readyRelations[k].push(this.buildModelByData(this.findLinkedData(relation.data[i]), relation.data[i]));
+            if (linkage) {
+                const items = Array.isArray(linkage) ? linkage : [linkage];
+                const models = [];
+
+                // inline, not in a method of its own: each frame of this recursion shortens the longest chain of links
+                for (let i = 0; i < items.length; i++) {
+                    const item = items[i];
+
+                    if (!item) {
+                        continue;
                     }
+
+                    let linkedModel = isBuiltAgain ? this.getLinkedModel(item) : undefined;
+
+                    if (!linkedModel) {
+                        const linkedData = this.findLinkedData(item, isBuiltAgain);
+                        linkedModel = this.buildModelByData(linkedData, item);
+
+                        if (isBuiltAgain) {
+                            this.addLinkedModel(item, linkedData, linkedModel);
+                        }
+                    }
+
+                    models.push(linkedModel);
                 }
-            } else if (relation.data) {
-                readyRelations[k] = this.buildModelByData(this.findLinkedData(relation.data), relation.data);
-            } else if (relation.data === null) {
+
+                readyRelations[k] = isList ? models : models[0];
+            } else if (linkage === null) {
                 readyRelations[k] = null;
             }
 
@@ -386,7 +413,19 @@ export class JsonDeserializer implements IJsonaDeserializer {
         return Object.keys(readyRelations).length ? readyRelations : null;
     }
 
-    protected findLinkedData(resourceIdObj: TResourceIdObj): TJsonApiData {
+    protected getLinkedModel(resourceIdObj: TResourceIdObj): TJsonaModel | undefined {
+        return typeof resourceIdObj === 'object' ? this.linkedModels.get(resourceIdObj) : undefined;
+    }
+
+    /** Kept only for a resource whose models the deserializer keeps: a link to any other creates a model each time, as before. */
+    protected addLinkedModel(resourceIdObj: TResourceIdObj, linkedData: TJsonApiData, model: TJsonaModel): void {
+        if (typeof resourceIdObj === 'object' && checkHasMembersToBuild(linkedData)) {
+            this.linkedModels.set(resourceIdObj, model);
+        }
+    }
+
+    /** @param isRemembered keep the result for the next build of the same resource */
+    protected findLinkedData(resourceIdObj: TResourceIdObj, isRemembered = true): TJsonApiData {
         assertResourceIdentity(resourceIdObj);
         const { id, type } = resourceIdObj;
 
@@ -399,7 +438,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
         if (!data) {
             data = this.buildDataFromIncludedOrData(id, type);
-            this.linkedData.set(resourceIdObj, data);
+            if (isRemembered) this.linkedData.set(resourceIdObj, data);
         }
 
         return data;

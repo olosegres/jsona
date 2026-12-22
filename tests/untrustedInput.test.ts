@@ -271,12 +271,12 @@ describe('repeated mapping and model identity', () => {
         const jsona = new Jsona({ jsonPropertiesMapper: new SwitchCaseJsonMapper() });
         expect(() => jsona.deserialize(list({ attributes: 'x'.repeat(32) }), almostNothing)).to.throw(Error, /repeated models exceed the work limit/);
     });
-    for (const [label, tag, work] of [['a model already built', { type: 'tag', id: '1', attributes: { name: 'a' } }, 7], ['a new model', null, 37]] as const) {
+    for (const [label, tag, work] of [['a model already built', { type: 'tag', id: '1', attributes: { name: 'a' } }, 7], ['a new model', null, 67]] as const) {
         it(`charges a linkage that leads to ${label} the same, however long its meta`, () => {
             const tags = Array.from({ length: 5 }, () => ({ type: 'tag', id: '1', meta: { text: 'x'.repeat(500) } }));
             const body = list({ relationships: { tags: { data: tags } } });
             if (tag) body.included.push(tag as never);
-            // the copy itself, the relationship, five array slots, and six more for each new model
+            // the copy itself, the relationship, five array slots, and eleven more for each new model
             expect(() => new Jsona().deserialize(body, { repeatedModelsWorkLimit: work })).to.not.throw();
             expect(() => new Jsona().deserialize(body, { repeatedModelsWorkLimit: work - 1 })).to.throw(Error, /repeated models exceed the work limit/);
         });
@@ -320,7 +320,7 @@ describe('repeated links cost little and the allowance follows the work', () => 
         included: [{ type: 'i', id: '1', relationships: { t: { data: Array.from({ length: width }, (_, j) => ({ type, id: j.toString() })) } } }],
     });
 
-    it('looks every link up once, however often its resource is built again', () => {
+    it('looks every link up at most twice, however often its resource is built again', () => {
         let lookups = 0;
         class CountingDeserializer extends JsonDeserializer {
             buildDataFromIncludedOrData(id: string | number, type: string) {
@@ -342,9 +342,46 @@ describe('repeated links cost little and the allowance follows the work', () => 
         }
         expect(model.i).to.have.length(400);
         expect(model.i[399].t).to.have.length(400);
-        // 160,000 links are copied, but the body has only 801 link objects
-        expect(lookups).to.be.at.most(801);
+        // 160,000 links are copied, but the body has only 801 link objects; a resource built once does not remember its links
+        expect(lookups).to.be.at.most(2 * 801);
         expect(stringifyCalls).to.be.at.most(2 * 801 + 10);
+    });
+
+    it('asks the cache once per link object for a resource built again and again, and remembers nothing for one built once', () => {
+        let cacheLookups = 0;
+        class CountingCache extends DeserializeCache {
+            getCachedModel(...args: Parameters<DeserializeCache['getCachedModel']>) {
+                cacheLookups += 1;
+                return super.getCachedModel(...args);
+            }
+        }
+        let remembered = 0;
+        class CountingDeserializer extends JsonDeserializer {
+            protected addLinkedModel(...args: Parameters<JsonDeserializer['addLinkedModel']>) {
+                remembered += 1;
+                super.addLinkedModel(...args);
+            }
+        }
+        const jsona = new Jsona({ DeserializeCache: CountingCache, JsonDeserializer: CountingDeserializer });
+        // 200 users link one group with their own meta; the group lists all 200
+        const users = Array.from({ length: 200 }, (_, n) => ({ type: 'user', id: n.toString(), attributes: { n }, relationships: { group: { data: { type: 'group', id: '1', meta: { n } } } } }));
+        const group = { type: 'group', id: '1', attributes: { name: 'g' }, relationships: { members: { data: users.map(({ type, id }) => ({ type, id })) } } };
+        const models = jsona.deserialize({ data: users, included: [group] }) as TJsonaModel[];
+        expect(models[199].group.members[199].n).to.equal(199);
+        // 40,200 links are resolved
+        expect(cacheLookups).to.be.below(3 * 400);
+
+        remembered = 0;
+        // without the group in the body, every user is built once
+        jsona.deserialize({ data: users });
+        expect(remembered).to.equal(0);
+    });
+
+    it('still creates a model per link and copy for resources nobody included, as 1.14.0', () => {
+        const model = new Jsona().deserialize(createFanOut(3, 2)) as TJsonaModel;
+        const copies = model.i.map((item: TJsonaModel) => item.t[0]);
+        expect(copies).to.deep.equal([{ type: 't', id: '0' }, { type: 't', id: '0' }, { type: 't', id: '0' }]);
+        expect(new Set(copies).size).to.equal(3);
     });
 
     it('rejects the 80 KB body of the review after a bounded number of models', () => {

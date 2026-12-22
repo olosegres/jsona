@@ -16,8 +16,6 @@ export class DeserializeCache implements IDeserializeCache {
     protected metaNumbersByObjectJson = new Map<unknown, number>();
     protected metaNumbersByValue = new Map<unknown, number>();
     protected lastMetaNumber = 0;
-    /** The key of each link object, for the resource it was made with: a resource built again repeats its links. */
-    protected keysByLinkage = new WeakMap<object, { data: TJsonApiData, key: string }>();
 
     getCachedModel(data:TJsonApiData, resourceIdObject: TResourceIdObj) {
         const entityKey = this.createCacheKey(data, resourceIdObject);
@@ -40,27 +38,19 @@ export class DeserializeCache implements IDeserializeCache {
             return;
         }
 
-        const isMemoized = typeof resourceIdObject === 'object' && resourceIdObject !== null;
-        const memoized = isMemoized ? this.keysByLinkage.get(resourceIdObject) : undefined;
+        const ownPart = this.createKeyPart(data.type, data.id, data.meta);
 
-        if (memoized?.data === data) {
-            return memoized.key;
-        }
+        return resourceIdObject ? ownPart + this.createKeyPart(resourceIdObject.type, resourceIdObject.id, resourceIdObject.meta) : ownPart;
+    }
 
-        // A JSON array of the parts: no type, id or meta can run into the next part and read as another resource's key.
-        const keyParts = [createResourceKey(data.type, data.id), this.getMetaNumber(data.meta)];
+    /**
+     * Starts with the length of the resource key, so no type, id or meta can run into the next part and read as another resource's
+     * key.
+     */
+    protected createKeyPart(type: unknown, id: unknown, meta: unknown): string {
+        const resourceKey = createResourceKey(type, id);
 
-        if (resourceIdObject) {
-            keyParts.push(createResourceKey(resourceIdObject.type, resourceIdObject.id), this.getMetaNumber(resourceIdObject.meta));
-        }
-
-        const key = JSON.stringify(keyParts);
-
-        if (isMemoized) {
-            this.keysByLinkage.set(resourceIdObject, { data, key });
-        }
-
-        return key;
+        return `${resourceKey.length}:${resourceKey}:${this.getMetaNumber(meta)};`;
     }
 
     /** The meta's number for a key: 0 for no meta. An object is numbered by its serialized content, any other value by itself. */
