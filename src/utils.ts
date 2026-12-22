@@ -35,10 +35,6 @@ export function getModelProperty(model: TJsonaModel, key: string): unknown {
 /** JSON:API reserves these names for the resource itself: no attribute or relationship may be named `type` or `id`. */
 const reservedMemberNames = ['type', 'id'];
 
-export function checkIsReservedMemberName(name: unknown): boolean {
-    return reservedMemberNames.indexOf(name as string) !== -1;
-}
-
 /** Once per process (per loaded build, should an application load both), so a busy server does not log it for every body. */
 let isReservedNameWarningShown = false;
 

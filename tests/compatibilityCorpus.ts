@@ -181,29 +181,38 @@ addBody('a relationship named relationshipNames', () => ({ data: post({ relation
 
 const createUuid = (index: number) => `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
 const createAttributes = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`attr-${i}`, `value ${i}`]));
+const kebabNames = ['first-name', 'last-name', 'created-at', 'updated-at', 'short-description', 'unit-price', 'stock-quantity', 'shipping-weight', 'is-published', 'category-code'];
+/** Field names as an API in kebab case sends them, which SwitchCaseJsonMapper converts. */
+const createKebabAttributes = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [
+    `${kebabNames[i % kebabNames.length]}${i >= kebabNames.length ? `-${Math.floor(i / kebabNames.length)}` : ''}`, `value ${i}`,
+]));
+
+/** A case per built-in JSON mapper, whose result is a digest: comparing the whole graph would take longer than building it. */
+const addLargeBody = (name: string, createBody: () => unknown, createDigest: (models: TJsonaModel[]) => unknown) => {
+    add(name, ({ Jsona }) => createDigest(new Jsona().deserialize(createBody() as never) as TJsonaModel[]));
+    add(`${name} (switch case)`, ({ Jsona, SwitchCaseJsonMapper }) =>
+        createDigest(new Jsona({ jsonPropertiesMapper: new SwitchCaseJsonMapper() }).deserialize(createBody() as never) as TJsonaModel[]));
+};
 
 /** Every user links every group with its own join date; every group lists its members. */
 const createMembership = (users: number, groups: number, createId: (index: number) => string) => {
     const range = (length: number) => Array.from({ length }, (_, i) => i);
     return {
         data: range(users).map((u) => ({
-            type: 'users', id: createId(u), attributes: createAttributes(8),
-            relationships: { groups: { data: range(groups).map((g) => ({ type: 'groups', id: createId(g), meta: { joinedAt: u } })) } },
+            type: 'users', id: createId(u), attributes: createKebabAttributes(8),
+            relationships: { groups: { data: range(groups).map((g) => ({ type: 'groups', id: createId(g), meta: { 'joined-at': u } })) } },
         })),
         included: range(groups).map((g) => ({
-            type: 'groups', id: createId(g), attributes: createAttributes(8),
+            type: 'groups', id: createId(g), attributes: createKebabAttributes(8),
             relationships: { members: { data: range(users).map((u) => ({ type: 'users', id: createId(u) })) } },
         })),
     };
 };
-/** A digest instead of the models: comparing the whole graph would take longer than building it. */
 const addMembership = (users: number, groups: number, createId: (index: number) => string, idLabel: string) => {
-    add(`${users} users in ${groups} groups, meta on every link, ${idLabel} ids`, ({ Jsona }) => {
-        const models = new Jsona().deserialize(createMembership(users, groups, createId)) as TJsonaModel[];
-        return models.map(({ id, groups: linked }) => [id, linked.map((group: TJsonaModel) => [
+    addLargeBody(`${users} users in ${groups} groups, meta on every link, ${idLabel} ids`, () => createMembership(users, groups, createId), (models) =>
+        models.map(({ id, groups: linked }) => [id, linked.map((group: TJsonaModel) => [
             group.id, group.resourceIdObjMeta, Object.keys(group).length, group.members.length, group.members.at(-1).id, group.members[0].groups.length,
-        ])]);
-    });
+        ])]));
 };
 addMembership(155, 1, createUuid, 'uuid');
 addMembership(338, 1, String, 'short');
@@ -211,23 +220,28 @@ addMembership(100, 5, createUuid, 'uuid');
 addMembership(300, 5, createUuid, 'uuid');
 addMembership(1000, 1, createUuid, 'uuid');
 
-/** Orders linking a catalog, each link with its own quantity. */
-const addOrders = (orders: number, linksPerOrder: number, products: number, attributesPerProduct: number) => {
-    add(`${orders} orders with ${linksPerOrder} links each to ${products} products of ${attributesPerProduct} fields, meta on every link`, ({ Jsona }) => {
-        const models = new Jsona().deserialize({
-            data: Array.from({ length: orders }, (_, order) => ({
-                type: 'orders', id: createUuid(order), relationships: {
-                    items: { data: Array.from({ length: linksPerOrder }, (_, i) => ({ type: 'products', id: createUuid((order + i) % products), meta: { line: order * linksPerOrder + i } })) },
-                },
-            })),
-            included: Array.from({ length: products }, (_, i) => ({ type: 'products', id: createUuid(i), attributes: createAttributes(attributesPerProduct) })),
-        }) as TJsonaModel[];
+/** Orders linking a catalog, each link with its own quantity and line. */
+const addOrders = (orders: number, linksPerOrder: number, products: number, attributesPerProduct: number, createId = createUuid) => {
+    const name = `${orders} orders with ${linksPerOrder} links each to ${products} products of ${attributesPerProduct} fields, meta on every link`;
+    addLargeBody(name, () => ({
+        data: Array.from({ length: orders }, (_, order) => ({
+            type: 'orders', id: createId(order), relationships: {
+                items: { data: Array.from({ length: linksPerOrder }, (_, i) => ({ type: 'products', id: createId((order * 7 + i) % products), meta: { quantity: i + 1, line: order * linksPerOrder + i } })) },
+            },
+        })),
+        included: Array.from({ length: products }, (_, i) => ({ type: 'products', id: createId(i), attributes: createKebabAttributes(attributesPerProduct) })),
+    }), (models) => {
         const items: TJsonaModel[] = models.flatMap((model) => model.items);
-        return [items.length, items.every((item, line) => item.resourceIdObjMeta.line === line && item['attr-0'] === 'value 0')];
+        return [items.length, items.every((item, line) => item.resourceIdObjMeta.line === line && Object.keys(item).length === attributesPerProduct + 3)];
     });
 };
 addOrders(1200, 1, 1, 1000); // 1.2 million copied fields in a small body
 addOrders(2000, 20, 100, 50); // 2 million in a large one
+// four bodies from the review of 1.14.5, short ids
+addOrders(200, 10, 5, 80, String);
+addOrders(300, 10, 20, 60, String);
+addOrders(1000, 5, 50, 80, String);
+addOrders(2000, 1, 1, 80, String);
 
 add('a chain of 1500 linked resources', ({ Jsona }) => {
     const createNode = (index: number) => ({

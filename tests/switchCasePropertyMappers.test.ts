@@ -367,3 +367,38 @@ describe('switchCasePropertyMappers', () => {
     });
 
 });
+
+describe('SwitchCaseJsonMapper remembers converted names', () => {
+    /** Counts the conversions: each reads the mapper's regular expression once. */
+    class CountingMapper extends SwitchCaseJsonMapper {
+        conversions = 0;
+        constructor() {
+            super();
+            const { regex } = this;
+            Object.defineProperty(this, 'regex', {
+                get: () => {
+                    this.conversions += 1;
+                    return regex;
+                },
+            });
+        }
+        getRememberedCount() {
+            return this.camelCaseNames.size;
+        }
+    }
+
+    test('converts each name once, however many resources carry it', () => {
+        const mapper = new CountingMapper();
+        new Jsona({ jsonPropertiesMapper: mapper }).deserialize({
+            data: Array.from({ length: 100 }, (_, n) => ({ type: 'my-type', id: n.toString(), attributes: { 'first-name': 'a', 'last-name': 'b' } })),
+        });
+        expect(mapper.conversions).to.equal(3);
+    });
+
+    test('remembers at most 10000 names, as they come from input', () => {
+        const mapper = new CountingMapper();
+        for (let n = 0; n < 25000; n++) mapper.convertToCamelCaseString(`name-${n}`);
+        expect(mapper.getRememberedCount()).to.be.at.most(10000);
+        expect(mapper.convertToCamelCaseString('name-24999')).to.equal('name24999');
+    });
+});

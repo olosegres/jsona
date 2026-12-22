@@ -25,15 +25,25 @@ import {
 
 /**
  * Repeated models may copy fields, convert nested values and resolve linkages. m linkages with distinct meta to one resource of
- * width w cost m × w, quadratic in the body: a few hundred KB could exhaust the memory. So their work may not exceed the larger of
- * the floor and the factor times the size of all first models. The floor allows 1300 members of one group, each linking the group
- * with its own meta; TDeserializeOptions.repeatedModelsWorkLimit replaces both.
+ * width w cost m × w, quadratic in the body: a few hundred KB could block a server for seconds or exhaust its memory. So their work may
+ * not exceed the larger of the floor and the factor times the work of all first models. A unit is about 0.3 µs; a link that creates a
+ * model costs NEW_MODEL_WORK units, measured at about six times a link to a model already built.
+ * - The floor, about half a second, allows one group of 1370 members, each linking it with its own meta.
+ * - The factor bounds how many times, on average, a resource is built again: 800 users in 8 groups need 280.
+ * TDeserializeOptions.repeatedModelsWorkLimit replaces both.
  */
 const REPEATED_MODELS_WORK_FLOOR = 1900000;
-const REPEATED_MODELS_WORK_FACTOR = 10;
+const REPEATED_MODELS_WORK_FACTOR = 300;
+const NEW_MODEL_WORK = 6;
 
-/** Resolving a linkage costs about the same as copying a field, until its type and id are long: a unit more per this many characters. */
-const LINKAGE_CHARACTERS_PER_WORK_UNIT = 64;
+/**
+ * Resolving a linkage or converting a field name costs about the same as copying a field, until its strings are long: a unit more per
+ * this many characters.
+ */
+const CHARACTERS_PER_WORK_UNIT = 64;
+
+/** What a string costs beyond its first unit. */
+const countLongString = (value: unknown): number => (typeof value === 'string' ? Math.floor(value.length / CHARACTERS_PER_WORK_UNIT) : 0);
 
 /** A resource object already built at least once: its models by the meta of the linkage that reached it, and what one model costs. */
 type TBuiltResource = {
@@ -58,30 +68,30 @@ const readCaseConversion = (mapper: IJsonPropertiesMapper): TCaseConversion => {
     };
 };
 
-/** Match SwitchCase's traversal: strings are passed through, but property names are scanned and converted. */
+/**
+ * Match SwitchCase's traversal: strings are passed through, but property names are converted. The mapper remembers the names it has
+ * converted, so a name costs like a copied field, plus its length when it is long.
+ */
 const countConversion = (value: unknown): number => {
     let work = 1;
     if (Array.isArray(value)) {
         for (const item of value) work += countConversion(item);
     } else if (isPlainObject(value)) {
         for (const key of Object.keys(value)) {
-            work += key.length + countConversion(value[key]);
+            work += countLongString(key) + countConversion(value[key]);
         }
     }
     return work;
 };
 
-const countCharacters = (value: unknown): number => (typeof value === 'string' ? value.length : 0);
+/** Whether the deserializer keeps the models of a resource, so that a link to it costs a lookup, not a new model. */
+const checkHasMembersToBuild = (data: TJsonApiData): boolean => Boolean(data.attributes || data.relationships);
 
 /**
- * What a resource costs. `work`: building one more model of it; each repeated parent also repeats its children's lookups, even on
- * cache hits. `size`: roughly its characters in the body, which the allowance for repeated work grows with.
+ * The work of building one more model of a resource. Each repeated parent also repeats its children's lookups, even on cache hits.
+ * `countNewModels`: a link to a resource with neither attributes nor relationships creates a model each time, which costs more.
  */
-const countResource = (
-    data: TJsonApiData,
-    mapper: IJsonPropertiesMapper,
-    getMetaKey: (meta: unknown) => unknown,
-): { work: number, size: number } => {
+const countResource = (data: TJsonApiData, mapper: IJsonPropertiesMapper, countNewModels?: (item: TResourceIdObj) => number): number => {
     const conversion = readCaseConversion(mapper);
     const { attributes, relationships, meta } = data;
     let common = 1;
@@ -90,21 +100,19 @@ const countResource = (
         common += isConverted ? countConversion(attributes) : Object.keys(attributes).length;
     }
     if (meta && conversion.camelizeMeta) common += countConversion(meta);
-    let linkageWork = 0;
-    let linkageSize = 0;
     for (const name of Object.keys(relationships || {})) {
-        common += 1 + (conversion.camelizeRelationships ? name.length : 0);
+        common += 1 + (conversion.camelizeRelationships ? countLongString(name) : 0);
         const linkage: unknown = relationships[name]?.data;
         if (Array.isArray(linkage)) common += linkage.length;
         for (const item of Array.isArray(linkage) ? linkage : [linkage]) {
-            if (!item) continue;
-            const characters = countCharacters(item.type) + countCharacters(item.id);
-            linkageWork += Math.floor(characters / LINKAGE_CHARACTERS_PER_WORK_UNIT);
-            linkageSize += characters + (item.meta ? countCharacters(getMetaKey(item.meta)) : 0);
+            if (item) {
+                common += Math.floor((String(item.type ?? '').length + String(item.id ?? '').length) / CHARACTERS_PER_WORK_UNIT);
+                common += countNewModels ? countNewModels(item) : 0;
+            }
         }
     }
 
-    return { work: common + linkageWork, size: common + linkageSize };
+    return common;
 };
 
 /** Throws when `type` or `id` of a resource or a linkage is an object or an array; the error quotes no input. */
@@ -145,13 +153,15 @@ export class JsonDeserializer implements IJsonaDeserializer {
     protected includedInObject;
     /** Independent of cache hits: track work per resource and memoize models with members before descent. */
     protected builtResources = new WeakMap<TJsonApiData, TBuiltResource>();
-    /** Sized only when repeated models exceed the floor, which most bodies never do. */
-    protected firstModelsToSize: TJsonApiData[] = [];
-    protected firstModelsSize = 0;
+    /** Counted only when repeated models exceed the floor, which most bodies never do. */
+    protected firstModelsToCount: TJsonApiData[] = [];
+    protected firstModelsWork = 0;
     protected repeatedModelsWork = 0;
     protected repeatedModelsWorkLimit?: number;
     /** Each meta object is serialized once, however many times its linkage is resolved. */
     protected metaKeys = new WeakMap<object, unknown>();
+    /** The resource each link object leads to: a resource built again repeats its links, but not their lookups. */
+    protected linkedData = new WeakMap<object, TJsonApiData>();
     /** Collision-free indexes, built only when two resources share a public key. */
     protected collisionFreeData?: TResourcesByKey;
     protected collisionFreeIncluded?: TResourcesByKey;
@@ -255,7 +265,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
     /** Counts the work, then creates an empty model and registers it in the cache and among the built ones. */
     protected createModel(data: TJsonApiData, resourceIdObj?: TResourceIdObj): TJsonaModel {
-        const hasMembersToBuild = Boolean(data.attributes || data.relationships);
+        const hasMembersToBuild = checkHasMembersToBuild(data);
         let builtResource = this.builtResources.get(data);
 
         // Meta-only models stay fresh per linkage, but camelizing them still makes a deep copy.
@@ -313,15 +323,17 @@ export class JsonDeserializer implements IJsonaDeserializer {
         return metaKey;
     };
 
+    protected countNewModel = (item: TResourceIdObj): number => (checkHasMembersToBuild(this.findLinkedData(item)) ? 0 : NEW_MODEL_WORK);
+
     protected countFirstModel(data: TJsonApiData): TBuiltResource {
         const builtResource: TBuiltResource = { modelsByLinkageMeta: new Map() };
         this.builtResources.set(data, builtResource);
-        this.firstModelsToSize.push(data);
+        this.firstModelsToCount.push(data);
         return builtResource;
     }
 
     protected countRepeatedModel(data: TJsonApiData, builtResource: TBuiltResource): TBuiltResource {
-        builtResource.work ??= countResource(data, this.pm, this.getMetaKey).work;
+        builtResource.work ??= countResource(data, this.pm, this.countNewModel);
         this.repeatedModelsWork += builtResource.work;
 
         // "not within", so that a limit that is NaN refuses instead of allowing everything
@@ -334,13 +346,13 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
     protected getAllowedWork(): number {
         if (this.repeatedModelsWork > REPEATED_MODELS_WORK_FLOOR) {
-            for (const data of this.firstModelsToSize) {
-                this.firstModelsSize += countResource(data, this.pm, this.getMetaKey).size;
+            for (const data of this.firstModelsToCount) {
+                this.firstModelsWork += countResource(data, this.pm);
             }
-            this.firstModelsToSize = [];
+            this.firstModelsToCount = [];
         }
 
-        return Math.max(REPEATED_MODELS_WORK_FLOOR, REPEATED_MODELS_WORK_FACTOR * this.firstModelsSize);
+        return Math.max(REPEATED_MODELS_WORK_FLOOR, REPEATED_MODELS_WORK_FACTOR * this.firstModelsWork);
     }
 
     buildRelationsByData(data: TJsonApiData, model: TJsonaModel): TJsonaRelationships | null {
@@ -376,8 +388,21 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
     protected findLinkedData(resourceIdObj: TResourceIdObj): TJsonApiData {
         assertResourceIdentity(resourceIdObj);
+        const { id, type } = resourceIdObj;
 
-        return this.buildDataFromIncludedOrData(resourceIdObj.id, resourceIdObj.type);
+        // a linkage that is a string or a number, which 1.14.0 read as a resource without type and id, is no WeakMap key
+        if (typeof resourceIdObj !== 'object') {
+            return this.buildDataFromIncludedOrData(id, type);
+        }
+
+        let data = this.linkedData.get(resourceIdObj);
+
+        if (!data) {
+            data = this.buildDataFromIncludedOrData(id, type);
+            this.linkedData.set(resourceIdObj, data);
+        }
+
+        return data;
     }
 
     protected setRelationshipExtras(model: TJsonaModel, relationName: string, { links, meta }: Partial<TJsonApiRelation>): void {

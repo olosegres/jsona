@@ -85,7 +85,7 @@ console.log(town); // will output:
 
 Besides a missing body, it throws only in these cases (the message starts with `Jsona can not deserialize` and quotes nothing from the body):
 - the `type` or `id` of a resource or a linkage is an object or an array, which could reach your database query as an operator (`{"$ne": null}`). An instance of a class with its own `toString`, such as an ObjectId, is accepted as an `id`;
-- building the same resources again and again takes too much work. That happens when very many links, each with its own `meta`, lead to one large resource: about 1300 members of one group that lists them all. The limit grows with the body. For a trusted API raise it, for example `deserialize(body, {repeatedModelsWorkLimit: Infinity})`; for untrusted bodies you can lower it.
+- building the same resources again and again takes too much work. That happens when very many links, each with its own `meta`, lead to one resource that lists many others: one group that lists all its members, each linking the group with its own join date, is read up to about 2000 members (1.14.0 overflowed the call stack from about 1650), 800 users in 8 groups too. The limit grows with the body, and stops a body of this shape that is built to block the server within about a second. For a trusted API raise it, for example `deserialize(body, {repeatedModelsWorkLimit: Infinity})`; for untrusted bodies you can lower it.
 
 `denormalizeReduxObject` rejects an object or array as `type` or `id` in the same way.
 

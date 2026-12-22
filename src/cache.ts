@@ -16,6 +16,8 @@ export class DeserializeCache implements IDeserializeCache {
     protected metaNumbersByObjectJson = new Map<unknown, number>();
     protected metaNumbersByValue = new Map<unknown, number>();
     protected lastMetaNumber = 0;
+    /** The key of each link object, for the resource it was made with: a resource built again repeats its links. */
+    protected keysByLinkage = new WeakMap<object, { data: TJsonApiData, key: string }>();
 
     getCachedModel(data:TJsonApiData, resourceIdObject: TResourceIdObj) {
         const entityKey = this.createCacheKey(data, resourceIdObject);
@@ -38,6 +40,13 @@ export class DeserializeCache implements IDeserializeCache {
             return;
         }
 
+        const isMemoized = typeof resourceIdObject === 'object' && resourceIdObject !== null;
+        const memoized = isMemoized ? this.keysByLinkage.get(resourceIdObject) : undefined;
+
+        if (memoized?.data === data) {
+            return memoized.key;
+        }
+
         // A JSON array of the parts: no type, id or meta can run into the next part and read as another resource's key.
         const keyParts = [createResourceKey(data.type, data.id), this.getMetaNumber(data.meta)];
 
@@ -45,7 +54,13 @@ export class DeserializeCache implements IDeserializeCache {
             keyParts.push(createResourceKey(resourceIdObject.type, resourceIdObject.id), this.getMetaNumber(resourceIdObject.meta));
         }
 
-        return JSON.stringify(keyParts);
+        const key = JSON.stringify(keyParts);
+
+        if (isMemoized) {
+            this.keysByLinkage.set(resourceIdObject, { data, key });
+        }
+
+        return key;
     }
 
     /** The meta's number for a key: 0 for no meta. An object is numbered by its serialized content, any other value by itself. */

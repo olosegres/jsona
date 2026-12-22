@@ -106,6 +106,9 @@ export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IMod
     }
 }
 
+/** How many converted names SwitchCaseJsonMapper remembers: an API's field names, many times over. */
+const CONVERTED_NAMES_LIMIT = 10000;
+
 export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonPropertiesMapper {
 
     camelizeAttributes: boolean;
@@ -114,6 +117,8 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
     camelizeMeta: boolean;
     switchChar: string;
     regex: RegExp;
+    /** Names already converted: converting them again is most of the work of a resource built many times. */
+    protected camelCaseNames = new Map<string, string>();
 
     constructor(options?: SwitchCaseJsonMapperOptionsType) {
         super();
@@ -212,6 +217,17 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
     }
 
     convertToCamelCaseString(notCamelCaseString: string) {
-        return notCamelCaseString.replace(this.regex, g => g[1].toUpperCase());
+        let camelCaseString = this.camelCaseNames.get(notCamelCaseString);
+
+        if (camelCaseString === undefined) {
+            // names come from input: the map is emptied rather than left to grow with every body a server reads
+            if (this.camelCaseNames.size >= CONVERTED_NAMES_LIMIT) {
+                this.camelCaseNames.clear();
+            }
+            camelCaseString = notCamelCaseString.replace(this.regex, g => g[1].toUpperCase());
+            this.camelCaseNames.set(notCamelCaseString, camelCaseString);
+        }
+
+        return camelCaseString;
     }
 }
