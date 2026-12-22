@@ -29,7 +29,7 @@ intendError('an object or an array as type or id would reach database queries as
     // the same with `type` failed in 1.14.0 already
     `id ${label} (switch case)`, `linkage id ${label}, included the same (switch case)`, `linkage id ${label}, not included (switch case)`,
 ]));
-intendError('copying one wide resource per linkage meta exhausts the memory, so that work is limited', ['attack: one wide resource behind 1000 different metas']);
+intendError('copying one wide resource per linkage meta exhausts the memory, so that work is limited', ['attack: one wide resource behind 2000 different metas']);
 intend('1.14.0 took one resource for another whose type and id read the same when joined', {
     ...withSwitchCase({
         'attack: item/11 and item1/1 share type + id': withAuthor({ type: 'item', id: '11' }),

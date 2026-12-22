@@ -109,6 +109,12 @@ export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IMod
 /** How many converted names SwitchCaseJsonMapper remembers: an API's field names, many times over. */
 const CONVERTED_NAMES_LIMIT = 10000;
 
+/**
+ * Only names up to this length are remembered, so the memory holds at most 640000 characters across all the bodies a server reads.
+ * A longer name is converted each time, and the deserializer's work limit charges it by its length.
+ */
+const REMEMBERED_NAME_LENGTH = 64;
+
 export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonPropertiesMapper {
 
     camelizeAttributes: boolean;
@@ -154,8 +160,19 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
             return super.setAttributes(model, attributes);
         }
 
-        // The filtered writer of the base mapper: whatever the conversion returns, "__proto__" is never assigned to the model.
-        super.setAttributes(model, this.convertToCamelCase(attributes));
+        if (!isPlainObject(attributes)) {
+            // The filtered writer of the base mapper: whatever the conversion returns, "__proto__" is never assigned to the model.
+            return super.setAttributes(model, this.convertToCamelCase(attributes));
+        }
+
+        // Converted straight onto the model, with the base mapper's filter: a resource built many times copies its fields only once
+        // each time. "__proto__" would replace the model's prototype; relationshipNames is the mapper's own list.
+        for (const name of Object.keys(attributes)) {
+            const camelName = this.convertToCamelCaseString(name);
+            if (!checkIsPrototypeSetterKey(camelName) && camelName !== RELATIONSHIP_NAMES_PROP) {
+                model[camelName] = this.convertToCamelCase(attributes[name]);
+            }
+        }
     }
 
     setMeta(model: TJsonaModel, meta: TAnyKeyValueObject) {
@@ -225,7 +242,9 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
                 this.camelCaseNames.clear();
             }
             camelCaseString = notCamelCaseString.replace(this.regex, g => g[1].toUpperCase());
-            this.camelCaseNames.set(notCamelCaseString, camelCaseString);
+            if (notCamelCaseString.length <= REMEMBERED_NAME_LENGTH) {
+                this.camelCaseNames.set(notCamelCaseString, camelCaseString);
+            }
         }
 
         return camelCaseString;

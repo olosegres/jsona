@@ -25,24 +25,36 @@ import {
 
 /**
  * Repeated models may copy fields, convert nested values and resolve linkages. m linkages with distinct meta to one resource of
- * width w cost m × w, quadratic in the body: a few hundred KB could block a server for seconds or exhaust its memory. So their work may
- * not exceed the larger of the floor and the factor times the work of all first models. A unit is about 0.3 µs, a link to a model
- * already built; a link that creates a model each time costs NEW_MODEL_WORK units, measured at about ten times as much.
- * - The floor, about half a second, allows one group of 1370 members, each linking it with its own meta, whatever else the body holds.
- * - The factor bounds how many times, on average, a resource is built again: 800 users in 8 groups need 280.
- * TDeserializeOptions.repeatedModelsWorkLimit replaces both.
+ * width w cost m × w, quadratic in the body: a few hundred KB could block a server for minutes or exhaust its memory. So their work
+ * may not exceed the floor, or, for a larger body, the factor times the work of the first models, but never more than
+ * SIZE_FACTOR units per character of the first models: filler that is cheap to count must not buy repeated work.
+ *
+ * A unit is the cost of a link to a model already built, about 0.2 µs on a loaded server; the other costs are measured against it.
+ * - The floor, under a second, allows 1200 links with their own meta to one resource of 1000 converted fields.
+ * - The factor bounds how many times, on average, a resource is built again: 800 users in 8 groups need 200.
+ * - SIZE_FACTOR: 800 users in 8 groups need 4.7 units per character; a 1 MB body ends at 6 million units, about 1.5 s.
+ * TDeserializeOptions.repeatedModelsWorkLimit replaces all three.
  */
-const REPEATED_MODELS_WORK_FLOOR = 1900000;
+const REPEATED_MODELS_WORK_FLOOR = 4000000;
 const REPEATED_MODELS_WORK_FACTOR = 300;
-const NEW_MODEL_WORK = 12;
+const REPEATED_MODELS_WORK_SIZE_FACTOR = 6;
+
+/** A copied field, or a value inside a converted one. */
+const FIELD_WORK = 2;
+/** A relationship: built, named and listed on the model. */
+const RELATIONSHIP_WORK = 6;
+/** The extra cost of a relationship whose name the mapper converts. */
+const CONVERTED_RELATIONSHIP_WORK = 2;
+/** A link to a resource with neither attributes nor relationships: it creates a model each time. */
+const NEW_MODEL_WORK = 14;
 
 /**
- * Resolving a linkage or converting a field name costs about the same as copying a field, until its strings are long: a unit more per
- * this many characters.
+ * Resolving a linkage or converting a field name costs a fixed amount until its strings are long: a unit more per this many
+ * characters.
  */
 const CHARACTERS_PER_WORK_UNIT = 64;
 
-/** What a string costs beyond its first unit. */
+/** What a string costs beyond its fixed cost. */
 const countLongString = (value: unknown): number => (typeof value === 'string' ? Math.floor(value.length / CHARACTERS_PER_WORK_UNIT) : 0);
 
 /** A resource object already built at least once: its models by the meta of the linkage that reached it, and what one model costs. */
@@ -69,8 +81,8 @@ const readCaseConversion = (mapper: IJsonPropertiesMapper): TCaseConversion => {
 };
 
 /**
- * Match SwitchCase's traversal: strings are passed through, but property names are converted. The mapper remembers the names it has
- * converted, so a name costs like a copied field, plus its length when it is long.
+ * Match SwitchCase's traversal: strings are passed through, but property names are converted. The mapper remembers the short names
+ * it has converted, so a name costs like a copied field, plus its length when it is long.
  */
 const countConversion = (value: unknown): number => {
     let work = 1;
@@ -78,10 +90,28 @@ const countConversion = (value: unknown): number => {
         for (const item of value) work += countConversion(item);
     } else if (isPlainObject(value)) {
         for (const key of Object.keys(value)) {
-            work += countLongString(key) + countConversion(value[key]);
+            work += FIELD_WORK + countLongString(key) + countConversion(value[key]);
         }
     }
     return work;
+};
+
+/** At most the characters a value takes in JSON, without serializing it (a BigInt or a toJSON would throw). */
+const countCharacters = (value: unknown): number => {
+    if (typeof value === 'string') {
+        return value.length + 2;
+    }
+    if (Array.isArray(value)) {
+        let characters = 1;
+        for (const item of value) characters += countCharacters(item) + 1;
+        return characters;
+    }
+    if (value && typeof value === 'object') {
+        let characters = 1;
+        for (const key of Object.keys(value)) characters += key.length + 4 + countCharacters(value[key]);
+        return characters;
+    }
+    return String(value).length;
 };
 
 /** Whether the deserializer keeps the models of a resource, so that a link to it costs a lookup, not a new model. */
@@ -94,25 +124,25 @@ const checkHasMembersToBuild = (data: TJsonApiData): boolean => Boolean(data.att
 const countResource = (data: TJsonApiData, mapper: IJsonPropertiesMapper, countNewModels?: (item: TResourceIdObj) => number): number => {
     const conversion = readCaseConversion(mapper);
     const { attributes, relationships, meta } = data;
-    let common = 1;
+    let work = 1;
     if (attributes) {
         const isConverted = conversion.camelizeAttributes && typeof attributes === 'object';
-        common += isConverted ? countConversion(attributes) : Object.keys(attributes).length;
+        work += isConverted ? countConversion(attributes) : FIELD_WORK * Object.keys(attributes).length;
     }
-    if (meta && conversion.camelizeMeta) common += countConversion(meta);
+    if (meta && conversion.camelizeMeta) work += countConversion(meta);
     for (const name of Object.keys(relationships || {})) {
-        common += 1 + (conversion.camelizeRelationships ? countLongString(name) : 0);
+        work += RELATIONSHIP_WORK + (conversion.camelizeRelationships ? CONVERTED_RELATIONSHIP_WORK + countLongString(name) : 0);
         const linkage: unknown = relationships[name]?.data;
-        if (Array.isArray(linkage)) common += linkage.length;
+        if (Array.isArray(linkage)) work += linkage.length;
         for (const item of Array.isArray(linkage) ? linkage : [linkage]) {
             if (item) {
-                common += Math.floor((String(item.type ?? '').length + String(item.id ?? '').length) / CHARACTERS_PER_WORK_UNIT);
-                common += countNewModels ? countNewModels(item) : 0;
+                work += countLongString(String(item.type ?? '') + String(item.id ?? ''));
+                work += countNewModels ? countNewModels(item) : 0;
             }
         }
     }
 
-    return common;
+    return work;
 };
 
 /** Throws when `type` or `id` of a resource or a linkage is an object or an array; the error quotes no input. */
@@ -156,6 +186,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
     /** Counted only when repeated models exceed the floor, which most bodies never do. */
     protected firstModelsToCount: TJsonApiData[] = [];
     protected firstModelsWork = 0;
+    protected firstModelsCharacters = 0;
     protected repeatedModelsWork = 0;
     protected repeatedModelsWorkLimit?: number;
     /** Each meta object is serialized once, however many times its linkage is resolved. */
@@ -232,7 +263,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
         const existingModel = this.dc.getCachedModel(data, resourceIdObj) || this.getBuiltModel(data, resourceIdObj);
 
         if (existingModel) {
-            return existingModel;
+            return resourceIdObj ? this.addLinkedModel(resourceIdObj, data, existingModel) : existingModel;
         }
 
         // registers the model before its relationships are built: a relationship back to this resource finds it
@@ -249,7 +280,7 @@ export class JsonDeserializer implements IJsonaDeserializer {
             warnIfIdentityReplaced(model, identity, data);
         }
 
-        return model;
+        return resourceIdObj ? this.addLinkedModel(resourceIdObj, data, model) : model;
     }
 
     /**
@@ -353,75 +384,70 @@ export class JsonDeserializer implements IJsonaDeserializer {
         if (this.repeatedModelsWork > REPEATED_MODELS_WORK_FLOOR) {
             for (const data of this.firstModelsToCount) {
                 this.firstModelsWork += countResource(data, this.pm);
+                this.firstModelsCharacters += countCharacters(data);
             }
             this.firstModelsToCount = [];
         }
 
-        return Math.max(REPEATED_MODELS_WORK_FLOOR, REPEATED_MODELS_WORK_FACTOR * this.firstModelsWork);
+        const allowedByWork = REPEATED_MODELS_WORK_FACTOR * this.firstModelsWork;
+        const allowedBySize = REPEATED_MODELS_WORK_SIZE_FACTOR * this.firstModelsCharacters;
+
+        return Math.max(REPEATED_MODELS_WORK_FLOOR, Math.min(allowedByWork, allowedBySize));
     }
 
     buildRelationsByData(data: TJsonApiData, model: TJsonaModel): TJsonaRelationships | null {
         const readyRelations = {};
+        const { relationships } = data;
         // a resource built for the first time, as most are, reads its links once: remembering them would only cost
         const isBuiltAgain = this.builtResources.get(data)?.work !== undefined;
+        const names = relationships ? Object.keys(relationships) : [];
 
-        // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype.
-        for (const k of Object.keys(data.relationships || {})) {
-            const relation = data.relationships[k];
+        // Indexed loops and few locals: this frame and buildModelByData's alternate once per link of a chain, so their size decides
+        // how long a chain can be.
+        for (let n = 0; n < names.length; n++) {
+            const relation = relationships[names[n]];
 
-            if (!relation || checkIsPrototypeSetterKey(k)) {
+            // own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype
+            if (!relation || checkIsPrototypeSetterKey(names[n])) {
                 continue;
             }
 
-            const linkage = relation.data;
-            const isList = Array.isArray(linkage);
-
-            if (linkage) {
-                const items = Array.isArray(linkage) ? linkage : [linkage];
+            if (Array.isArray(relation.data)) {
                 const models = [];
 
-                // inline, not in a method of its own: each frame of this recursion shortens the longest chain of links
-                for (let i = 0; i < items.length; i++) {
-                    const item = items[i];
-
-                    if (!item) {
-                        continue;
+                for (let i = 0; i < relation.data.length; i++) {
+                    if (relation.data[i]) {
+                        models.push(this.getLinkedModel(relation.data[i], isBuiltAgain) || this.buildModelByData(this.findLinkedData(relation.data[i], isBuiltAgain), relation.data[i]));
                     }
-
-                    let linkedModel = isBuiltAgain ? this.getLinkedModel(item) : undefined;
-
-                    if (!linkedModel) {
-                        const linkedData = this.findLinkedData(item, isBuiltAgain);
-                        linkedModel = this.buildModelByData(linkedData, item);
-
-                        if (isBuiltAgain) {
-                            this.addLinkedModel(item, linkedData, linkedModel);
-                        }
-                    }
-
-                    models.push(linkedModel);
                 }
 
-                readyRelations[k] = isList ? models : models[0];
-            } else if (linkage === null) {
-                readyRelations[k] = null;
+                readyRelations[names[n]] = models;
+            } else if (relation.data) {
+                readyRelations[names[n]] = this.getLinkedModel(relation.data, isBuiltAgain) || this.buildModelByData(this.findLinkedData(relation.data, isBuiltAgain), relation.data);
+            } else if (relation.data === null) {
+                readyRelations[names[n]] = null;
             }
 
-            this.setRelationshipExtras(model, k, relation);
+            this.setRelationshipExtras(model, names[n], relation);
         }
 
         return Object.keys(readyRelations).length ? readyRelations : null;
     }
 
-    protected getLinkedModel(resourceIdObj: TResourceIdObj): TJsonaModel | undefined {
-        return typeof resourceIdObj === 'object' ? this.linkedModels.get(resourceIdObj) : undefined;
+    protected getLinkedModel(resourceIdObj: TResourceIdObj, isBuiltAgain: boolean): TJsonaModel | undefined {
+        return isBuiltAgain && typeof resourceIdObj === 'object' ? this.linkedModels.get(resourceIdObj) : undefined;
     }
 
-    /** Kept only for a resource whose models the deserializer keeps: a link to any other creates a model each time, as before. */
-    protected addLinkedModel(resourceIdObj: TResourceIdObj, linkedData: TJsonApiData, model: TJsonaModel): void {
-        if (typeof resourceIdObj === 'object' && checkHasMembersToBuild(linkedData)) {
+    /**
+     * Remembers the model of a link that findLinkedData remembered, that is a link of a resource built again; only when the
+     * deserializer keeps the models of the linked resource: a link to any other creates a model each time, as before.
+     */
+    protected addLinkedModel(resourceIdObj: TResourceIdObj, linkedData: TJsonApiData, model: TJsonaModel): TJsonaModel {
+        if (typeof resourceIdObj === 'object' && this.linkedData.get(resourceIdObj) === linkedData && checkHasMembersToBuild(linkedData)) {
             this.linkedModels.set(resourceIdObj, model);
         }
+
+        return model;
     }
 
     /** @param isRemembered keep the result for the next build of the same resource */

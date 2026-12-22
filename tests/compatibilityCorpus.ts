@@ -403,7 +403,7 @@ addBody('attack: blog/posts-1 and blog-posts/1 share a cache key', () => ({
 addStuff('attack: item/11 and item1/1 in included', () => stuff({
     first: { type: 'item', id: '11' }, second: { type: 'item1', id: '1' }, relationshipNames: ['first', 'second'],
 }), ['first', 'second']);
-add('attack: one wide resource behind 1000 different metas', ({ Jsona }) => (new Jsona().deserialize({
-    data: { type: 'list', id: '1', relationships: { items: { data: Array.from({ length: 1000 }, (_, n) => ({ type: 'item', id: '1', meta: { n } })) } } },
+add('attack: one wide resource behind 2000 different metas', ({ Jsona }) => (new Jsona().deserialize({
+    data: { type: 'list', id: '1', relationships: { items: { data: Array.from({ length: 2000 }, (_, n) => ({ type: 'item', id: '1', meta: { n } })) } } },
     included: [{ type: 'item', id: '1', attributes: Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`a${i}`, i])) }],
 }) as TJsonaModel).items.length);

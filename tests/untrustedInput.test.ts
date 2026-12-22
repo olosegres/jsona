@@ -90,13 +90,14 @@ describe('deserialize: work stays proportional to the body', () => {
         const body = {
             data: {
                 type: 'list', id: '1',
-                relationships: { items: { data: Array.from({ length: 1000 }, (_, i) => ({ type: 'item', id: '1', meta: { n: i } })) } },
+                relationships: { items: { data: Array.from({ length: 2000 }, (_, i) => ({ type: 'item', id: '1', meta: { n: i } })) } },
             },
             included: [{ type: 'item', id: '1', attributes }],
         };
 
+        // 4 million copied fields; the floor allows about 2 million, half a second
         expect(() => new Jsona({ jsonPropertiesMapper: mapper }).deserialize(body)).to.throw(Error, deserializeErrorPattern);
-        expect(mapper.createdModels).to.be.below(1000);
+        expect(mapper.createdModels).to.be.below(1100);
     });
 
     it('rejects a body whose resource with thousands of linkages is linked through thousands of different metas', () => {
@@ -271,12 +272,12 @@ describe('repeated mapping and model identity', () => {
         const jsona = new Jsona({ jsonPropertiesMapper: new SwitchCaseJsonMapper() });
         expect(() => jsona.deserialize(list({ attributes: 'x'.repeat(32) }), almostNothing)).to.throw(Error, /repeated models exceed the work limit/);
     });
-    for (const [label, tag, work] of [['a model already built', { type: 'tag', id: '1', attributes: { name: 'a' } }, 7], ['a new model', null, 67]] as const) {
+    for (const [label, tag, work] of [['a model already built', { type: 'tag', id: '1', attributes: { name: 'a' } }, 12], ['a new model', null, 82]] as const) {
         it(`charges a linkage that leads to ${label} the same, however long its meta`, () => {
             const tags = Array.from({ length: 5 }, () => ({ type: 'tag', id: '1', meta: { text: 'x'.repeat(500) } }));
             const body = list({ relationships: { tags: { data: tags } } });
             if (tag) body.included.push(tag as never);
-            // the copy itself, the relationship, five array slots, and eleven more for each new model
+            // the copy itself, the relationship (6), five array slots, and 14 more for each new model
             expect(() => new Jsona().deserialize(body, { repeatedModelsWorkLimit: work })).to.not.throw();
             expect(() => new Jsona().deserialize(body, { repeatedModelsWorkLimit: work - 1 })).to.throw(Error, /repeated models exceed the work limit/);
         });
@@ -285,9 +286,9 @@ describe('repeated mapping and model identity', () => {
         const body = list({ attributes: { a: 1 } });
         expect(() => new Jsona().deserialize(body, { repeatedModelsWorkLimit: NaN })).to.throw(Error, /repeated models exceed the work limit/);
         const wide = list({ attributes: Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`a${i}`, i])) });
-        wide.data.relationships.items.data = Array.from({ length: 1000 }, (_, n) => ({ ...item, meta: { n } }));
+        wide.data.relationships.items.data = Array.from({ length: 2000 }, (_, n) => ({ ...item, meta: { n } }));
         expect(() => new Jsona().deserialize(wide)).to.throw(Error, /repeated models exceed the work limit/);
-        expect((new Jsona().deserialize(wide, { repeatedModelsWorkLimit: Infinity }) as TJsonaModel).items).to.have.length(1000);
+        expect((new Jsona().deserialize(wide, { repeatedModelsWorkLimit: Infinity }) as TJsonaModel).items).to.have.length(2000);
     });
     it('does not charge for nested values passed through by reference', () => {
         const model = new Jsona().deserialize(list({ attributes: nested, meta: nested }), almostNothing) as TJsonaModel;
@@ -357,10 +358,12 @@ describe('repeated links cost little and the allowance follows the work', () => 
         }
         let remembered = 0;
         class CountingDeserializer extends JsonDeserializer {
-            protected addLinkedModel(...args: Parameters<JsonDeserializer['addLinkedModel']>) {
-                remembered += 1;
-                super.addLinkedModel(...args);
-            }
+            protected linkedModels = new (class extends WeakMap<object, TJsonaModel> {
+                set(key: object, model: TJsonaModel) {
+                    remembered += 1;
+                    return super.set(key, model);
+                }
+            })();
         }
         const jsona = new Jsona({ DeserializeCache: CountingCache, JsonDeserializer: CountingDeserializer });
         // 200 users link one group with their own meta; the group lists all 200
@@ -372,8 +375,11 @@ describe('repeated links cost little and the allowance follows the work', () => 
         expect(cacheLookups).to.be.below(3 * 400);
 
         remembered = 0;
-        // without the group in the body, every user is built once
-        jsona.deserialize({ data: users });
+        // every user and the group are built once
+        jsona.deserialize({
+            data: users.map((user) => ({ ...user, relationships: { group: { data: { type: 'group', id: '1' } } } })),
+            included: [{ type: 'group', id: '1', attributes: { name: 'g' } }],
+        });
         expect(remembered).to.equal(0);
     });
 
@@ -414,9 +420,64 @@ describe('repeated links cost little and the allowance follows the work', () => 
         expect(getAllowance(createFanOut(10, 10, `t${'x'.repeat(5000)}`))).to.equal(getAllowance(createFanOut(10, 10)));
     });
 
-    it('gives a body with more first models more repeated work', () => {
-        expect(getAllowance(createFanOut(10, 200000))).to.be.above(getAllowance(createFanOut(10, 10)));
+    it('gives a body with more first models more repeated work, but at most six units per character', () => {
+        const floor = getAllowance(createFanOut(10, 10));
+        expect(getAllowance(createFanOut(10, 200000))).to.be.above(floor);
+        // 200,000 links of about 22 characters each, cheap to count
+        expect(getAllowance(createFanOut(10, 200000))).to.be.at.most(6 * JSON.stringify(createFanOut(10, 200000)).length);
+        // an array of zeros, 2 characters an item, buys nothing beyond the floor
+        const filler = { type: 'p', id: '1', attributes: { a: new Array(200000).fill(0) } };
+        const padded = createFanOut(10, 10);
+        const body = { ...padded, data: [filler, padded.data] };
+        expect(new AllowanceProbe(new SwitchCaseJsonMapper(), new DeserializeCache(), { repeatedModelsWorkLimit: Infinity }).getAllowance(body)).to.equal(floor);
     });
+});
+
+describe('the work limit charges what a repeated model really costs', () => {
+    /** Counts the fields and relationships the mapper copies. */
+    class CountingCopies extends JsonPropertiesMapper {
+        copies = 0;
+        setAttributes(model: TJsonaModel, attributes: Record<string, unknown>) {
+            this.copies += Object.keys(attributes).length;
+            super.setAttributes(model, attributes);
+        }
+        setRelationships(model: TJsonaModel, relationships: Record<string, never>) {
+            this.copies += Object.keys(relationships).length;
+            super.setRelationships(model, relationships);
+        }
+    }
+    class CountingSwitchCaseCopies extends SwitchCaseJsonMapper {
+        copies = 0;
+        setAttributes(model: TJsonaModel, attributes: Record<string, unknown>) {
+            this.copies += Object.keys(attributes).length;
+            super.setAttributes(model, attributes);
+        }
+    }
+    const createCountingMapper = (isSwitchCase: boolean) => (isSwitchCase ? new CountingSwitchCaseCopies() : new CountingCopies());
+    /** `metas` links with their own meta lead to one resource; the first resource of `data` is filler, built once. */
+    const createPadded = (metas: number, item: object, filler?: object) => ({
+        data: [
+            ...(filler ? [{ type: 'p', id: '1', ...filler }] : []),
+            { type: 'l', id: '1', relationships: { i: { data: Array.from({ length: metas }, (_, n) => ({ type: 'i', id: '1', meta: { n } })) } } },
+        ],
+        included: [{ type: 'i', id: '1', ...item }],
+    });
+    const createFields = (count: number, prefix: string) => Object.fromEntries(Array.from({ length: count }, (_, j) => [`${prefix}${j.toString(36)}`, 0]));
+
+    // the bodies of the review of round 4; each was accepted, or refused only after seconds
+    const bodies = [
+        ['switch case, 1400 × 1400 fields, 65 KB', true, createPadded(1400, { attributes: createFields(1400, 'f') }), 1500000],
+        ['switch case, 1500 × 1500 fields, 20,000 zeros of filler', true, createPadded(1500, { attributes: createFields(1500, 'f') }, { attributes: { a: new Array(20000).fill(0) } }), 1500000],
+        ['default, 1500 × 1500 fields, 6000 names of filler', false, createPadded(1500, { attributes: createFields(1500, 'f') }, { attributes: createFields(6000, '') }), 2100000],
+        ['default, 1400 × 1400 relationships', false, createPadded(1400, { relationships: Object.fromEntries(Array.from({ length: 1400 }, (_, j) => [`r${j}`, { data: null }])) }), 800000],
+    ] as const;
+    for (const [label, isSwitchCase, body, maxCopies] of bodies) {
+        it(`refuses ${label} after a bounded number of copies`, () => {
+            const mapper = createCountingMapper(isSwitchCase);
+            expect(() => new Jsona({ jsonPropertiesMapper: mapper }).deserialize(body as never)).to.throw(Error, /repeated models exceed the work limit/);
+            expect(mapper.copies).to.be.below(maxCopies);
+        });
+    }
 });
 
 describe('validation before lookup', () => {

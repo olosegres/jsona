@@ -74,9 +74,10 @@ export interface IModelsSerializerConstructor {
 export type TDeserializeOptions = {
     preferNestedDataFromData?: boolean,
     /**
-     * How much work building further models of resources that were already built may take. A unit is a copied field, a converted
-     * field name or a link to a model already built; a link that creates a new model costs 12. Past it deserialize throws. By default
-     * 1900000, or 300 times the work of the first models when that is more. Raise it for a trusted API, lower it for untrusted bodies.
+     * How much work building further models of resources that were already built may take, in units of a link to a model already
+     * built: a copied or converted field costs 2, a relationship 6 (8 when its name is converted), a link that creates a new model 14.
+     * Past it deserialize throws. By default 4000000, or for a larger body 300 times the work of the first models, but at most 6 per
+     * character of the first models. Raise it for a trusted API, lower it for untrusted bodies.
      */
     repeatedModelsWorkLimit?: number,
 }

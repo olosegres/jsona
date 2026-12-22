@@ -395,6 +395,13 @@ describe('SwitchCaseJsonMapper remembers converted names', () => {
         expect(mapper.conversions).to.equal(3);
     });
 
+    test('remembers no long name, so bodies with long names do not grow the memory', () => {
+        const mapper = new CountingMapper();
+        for (let n = 0; n < 100; n++) mapper.convertToCamelCaseString(`name-${n}-${'b-'.repeat(500)}`);
+        mapper.convertToCamelCaseString('first-name');
+        expect(mapper.getRememberedCount()).to.equal(1);
+    });
+
     test('remembers at most 10000 names, as they come from input', () => {
         const mapper = new CountingMapper();
         for (let n = 0; n < 25000; n++) mapper.convertToCamelCaseString(`name-${n}`);
