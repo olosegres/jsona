@@ -1,5 +1,4 @@
 import {
-    IJsonaModelBuilder,
     IJsonPropertiesMapper,
     TJsonaModel,
     TJsonaRelationships,
@@ -10,9 +9,8 @@ import {
 } from '../JsonaTypes.js';
 import {
     checkIsPrototypeSetterKey,
-    checkIsRecord,
+    checkIsScalar,
     checkIsValidResourceId,
-    checkIsValidResourceType,
     createLookupObject,
     createResourceKey,
     getModelIdentity,
@@ -20,7 +18,7 @@ import {
     warnIfIdentityReplaced,
 } from '../utils.js';
 
-class ReduxObjectDenormalizer implements IJsonaModelBuilder {
+export class ReduxObjectDenormalizer {
 
     protected propertiesMapper: IJsonPropertiesMapper;
     protected reduxObject: TReduxObject;
@@ -59,7 +57,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
             throw new Error('ReduxObjectDenormalizer cannot build, propertiesMapper is not set');
         } else if (!reduxObject || typeof reduxObject !== 'object') {
             throw new Error('ReduxObjectDenormalizer cannot build, reduxObject is not set');
-        } else if (!checkIsValidResourceType(entityType)) {
+        } else if (!entityType || !checkIsScalar(entityType)) {
             throw new Error('ReduxObjectDenormalizer cannot build, entityType is not set');
         }
 
@@ -99,7 +97,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
     buildModel(type: string, id: string | number): null | TJsonaModel {
         const {reduxObject} = this;
 
-        if (!checkIsValidResourceType(type) || !checkIsValidResourceId(id)) {
+        if (!checkIsScalar(type) || !checkIsValidResourceId(id)) {
             throw new Error('Jsona can not denormalize ReduxObject, invalid entity type or id');
         }
 
@@ -161,7 +159,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
         relationNames.forEach((relationName) => {
             const relation = reduxObjectRelationships[relationName];
 
-            if (relation && relation.data != null) {
+            if (relation && relation.data) {
                 if (this.returnBuilderInRelations) {
                     relations[relationName] = this.buildRelationModels.bind(this, relation.data);
                 } else {
@@ -188,15 +186,16 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
         data: TJsonApiRelationshipData | Array<TJsonApiRelationshipData>
     ): null | TJsonaModel | Array<TJsonaModel> {
 
-        const resolve = (item: TJsonApiRelationshipData) => {
-            if (!checkIsRecord(item) || item.id == null) {
-                throw new Error('Jsona can not denormalize ReduxObject, invalid relationship identifier');
-            }
-            return this.buildModel(item.type, item.id) || item;
-        };
-        if (Array.isArray(data)) return data.map(resolve);
-        if (checkIsRecord(data) && data.id === undefined && data.type === undefined) return null;
-        return resolve(data);
+        if (Array.isArray(data)) {
+            return data.map((item) => {
+                if (item === undefined || item === null) {
+                    throw new Error('Jsona can not denormalize ReduxObject, invalid relationship identifier');
+                }
+                return this.buildModel(item.type, item.id) || item;
+            });
+        }
+
+        return data.id && data.type ? this.buildModel(data.type, data.id) || data : null;
     }
 }
 

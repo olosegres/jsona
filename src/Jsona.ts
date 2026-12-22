@@ -12,7 +12,7 @@ import {
     TDeserializeOptions
 } from './JsonaTypes.js';
 
-import {checkIsRecord, checkIsValidResourceId, checkIsValidResourceType, jsonParse} from './utils.js';
+import {checkIsRecord, checkIsScalar, checkIsValidResourceId, jsonParse} from './utils.js';
 import ModelsSerializer from './builders/ModelsSerializer.js';
 import JsonDeserializer from './builders/JsonDeserializer.js';
 import ReduxObjectDenormalizer from './builders/ReduxObjectDenormalizer.js';
@@ -96,10 +96,11 @@ class Jsona {
         const parsedBody = typeof body === 'string' ? jsonParse(body) : body;
 
         if (!checkIsRecord(parsedBody)) {
-            throw new Error('Jsona can not deserialize, body is not a JSON:API document');
+            console.warn('Jsona: deserialize got a body that is not a JSON:API document, an object');
         }
 
-        modelBuilder.setJsonParsedObject(parsedBody);
+        // not replaced when it is an array, say: a custom JsonDeserializer may read it
+        modelBuilder.setJsonParsedObject((parsedBody ?? {}) as TJsonApiBody);
 
         return modelBuilder.build();
     }
@@ -122,8 +123,8 @@ class Jsona {
         if (!reduxObject) {
             throw new Error('Jsona can not denormalize ReduxObject, incorrect reduxObject passed');
         }
-        if (!checkIsValidResourceType(entityType)) {
-            throw new Error('Jsona can not denormalize ReduxObject, entityType must be a non-empty string');
+        if (!entityType || !checkIsScalar(entityType)) {
+            throw new Error('Jsona can not denormalize ReduxObject, entityType is not passed or is not a string');
         }
         if (!Array.isArray(entityIds) && !checkIsValidResourceId(entityIds)) {
             throw new Error('Jsona can not denormalize ReduxObject, invalid entity id');

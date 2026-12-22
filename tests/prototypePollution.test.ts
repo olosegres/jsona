@@ -195,10 +195,6 @@ describe('serialize: relationship lookups', () => {
         expect(errors).to.deep.equal([]);
     });
 
-    it('returns the relationships as a null-prototype dictionary', () => {
-        expect(Object.getPrototypeOf(new ModelPropertiesMapper().getRelationships(createArticle()))).to.equal(null);
-    });
-
     it('keeps relationships that are own lazy getters, explicit nulls, and accessors of a model class', () => {
         class Article {
             type = 'article';
@@ -241,7 +237,7 @@ describe('serialize: relationship lookups', () => {
         expect(Object.keys(new ModelPropertiesMapper().getRelationships(withOwn))).to.deep.equal(['constructor', 'author', 'town']);
     });
 
-    it('does not index an included item whose type is not a non-empty string', () => {
+    it('throws on an included item whose type is not a non-empty string', () => {
         class TypelessMapper extends ModelPropertiesMapper {
             getRelationships(model: { type: string }) {
                 return model.type === 'article' ? { bad: { id: '2' }, good: { type: 'tag', id: '3' } } : undefined;
@@ -250,17 +246,16 @@ describe('serialize: relationship lookups', () => {
         const originalError = console.error;
         console.error = () => undefined;
         try {
-            const body = new Jsona({ modelPropertiesMapper: new TypelessMapper() }).serialize({
+            expect(() => new Jsona({ modelPropertiesMapper: new TypelessMapper() }).serialize({
                 stuff: { type: 'article', id: '1' },
                 includeNames: ['bad', 'good'],
-            });
-            expect(body.included).to.deep.equal([{ type: 'tag', id: '3', attributes: {} }]);
+            })).to.throw(Error, /type of a related model is not set or incorrect$/);
         } finally {
             console.error = originalError;
         }
     });
 
-    it('skips relationship items whose type is not a non-empty string', () => {
+    it('keeps relationship items whose type is not a non-empty string: a shorter list would remove relations', () => {
         const model = {
             type: 'article',
             id: '1',
@@ -269,10 +264,15 @@ describe('serialize: relationship lookups', () => {
             relationshipNames: ['single', 'many'],
         };
         const originalError = console.error;
-        console.error = () => undefined;
+        let errorCount = 0;
+        console.error = () => { errorCount += 1; };
         try {
             const relationships = new ModelsSerializer(new ModelPropertiesMapper()).buildRelationshipsByModel(model);
-            expect(relationships).to.deep.equal({ many: { data: [{ type: 'tag', id: '1' }] } });
+            expect(relationships).to.deep.equal({
+                single: { data: { type: undefined, id: '2' } },
+                many: { data: [{ type: 'tag', id: '1' }, { type: undefined, id: '2' }, { type: 7, id: '3' }] },
+            });
+            expect(errorCount).to.equal(3);
         } finally {
             console.error = originalError;
         }

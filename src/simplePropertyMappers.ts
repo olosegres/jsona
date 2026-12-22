@@ -5,7 +5,7 @@ import {
     TJsonaModel,
     TJsonaRelationships, TJsonaRelationshipBuild, TJsonApiLinks, TResourceIdObj
 } from './JsonaTypes.js';
-import { checkHasModelProperty, checkIsPrototypeSetterKey, checkIsSafeKey, createLookupObject } from './utils.js';
+import { checkIsPrototypeSetterKey, checkIsSafeKey, getModelProperty } from './utils.js';
 
 export const RELATIONSHIP_NAMES_PROP = 'relationshipNames';
 
@@ -60,12 +60,12 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
 
         // Names from the model, which may come from input: strings only, never "__proto__", and read from the model itself or its
         // class (own lazy getters, explicit nulls, class accessors), never from Object.prototype.
-        const relationships = createLookupObject<TJsonaRelationships[string]>();
+        const relationships: TJsonaRelationships = {};
         relationshipNames.forEach((relationName) => {
-            if (!checkIsSafeKey(relationName) || !checkHasModelProperty(model, relationName)) {
+            if (!checkIsSafeKey(relationName)) {
                 return;
             }
-            const relation = model[relationName];
+            const relation = getModelProperty(model, relationName);
             if (relation !== undefined) {
                 relationships[relationName] = relation;
             }

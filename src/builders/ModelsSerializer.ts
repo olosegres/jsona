@@ -132,6 +132,16 @@ export class ModelsSerializer implements IModelsSerializer {
         };
     }
 
+    /**
+     * The identifier goes out as it is: left out of a list, it would tell the backend to remove that relation.
+     * The model itself is never logged, it may hold personal data.
+     */
+    protected reportInvalidType(type: unknown, relationName: string): void {
+        if (!checkIsValidResourceType(type)) {
+            console.error(`Relationship ${relationName} has a related model without a valid 'type'`);
+        }
+    }
+
     buildRelationshipsByModel(model: TJsonaModel) {
         const relations = this.propertiesMapper.getRelationships(model);
 
@@ -154,12 +164,8 @@ export class ModelsSerializer implements IModelsSerializer {
                 for (const relationItem of relation) {
                     const relationshipDataItem = this.buildResourceObjectPart(relationItem);
 
-                    if (checkIsValidResourceType(relationshipDataItem.type)) {
-                        relationshipData.push(relationshipDataItem);
-                    } else {
-                        // the model itself is never logged: it may hold personal data
-                        console.error(`Can't create data item for relationship ${k}, it doesn't have 'type', it was skipped`);
-                    }
+                    this.reportInvalidType(relationshipDataItem.type, k);
+                    relationshipData.push(relationshipDataItem);
                 }
 
                 relationships[k] = {
@@ -168,13 +174,10 @@ export class ModelsSerializer implements IModelsSerializer {
             } else if (relation) {
                 const item = this.buildResourceObjectPart(relation);
 
-                if (checkIsValidResourceType(item.type)) {
-                    relationships[k] = {
-                        data: item
-                    };
-                } else {
-                    console.error(`Can't create data for relationship ${k}, it doesn't have 'type', it was skipped`);
-                }
+                this.reportInvalidType(item.type, k);
+                relationships[k] = {
+                    data: item
+                };
             } else {
                 relationships[k] = {
                     data: relation
@@ -232,8 +235,7 @@ export class ModelsSerializer implements IModelsSerializer {
         const type = this.propertiesMapper.getType(relationModel);
 
         if (!checkIsValidResourceType(type)) {
-            console.error(`Can't include a related model, it doesn't have 'type', it was skipped`);
-            return;
+            throw new Error('ModelsSerializer cannot build included, type of a related model is not set or incorrect');
         }
 
         let includeKey = createResourceKey(type, id);

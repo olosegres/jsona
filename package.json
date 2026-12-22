@@ -79,6 +79,7 @@
     "@rollup/plugin-typescript": "^12.1.2",
     "@types/node": "^22.13.8",
     "chai": "^5.2.0",
+    "jsona-baseline": "npm:jsona@1.14.0",
     "rollup": "^4.34.9",
     "tslib": "^2.8.1",
     "tsx": "^4.19.3",

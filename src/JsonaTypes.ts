@@ -73,6 +73,11 @@ export interface IModelsSerializerConstructor {
 
 export type TDeserializeOptions = {
     preferNestedDataFromData?: boolean,
+    /**
+     * How much work building further models of resources that were already built may take, in copied fields and resolved links.
+     * Past it deserialize throws. By default 1900000, or more for a large body. Raise it for a trusted API, lower it for untrusted bodies.
+     */
+    repeatedModelsWorkLimit?: number,
 }
 
 export type TAnyKeyValueObject = {

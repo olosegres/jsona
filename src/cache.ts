@@ -1,18 +1,8 @@
 import {
-    IDeserializeCache, TAnyKeyValueObject, TJsonaModel, TJsonApiData, TResourceIdObj
+    IDeserializeCache, TJsonaModel, TJsonApiData, TResourceIdObj
 } from './JsonaTypes.js';
-import { createLookupObject, createResourceKey } from './utils.js';
+import { createLookupObject, createMetaKey, createResourceKey } from './utils.js';
 
-
-export function jsonStringify(json: TAnyKeyValueObject): string {
-    try {
-        const encoded = JSON.stringify(json);
-        if (encoded !== undefined) return encoded;
-    } catch {
-        // A caller's toJSON error can contain private data.
-    }
-    throw new Error('Jsona can not deserialize, meta is not serializable');
-}
 
 export class DeserializeCache implements IDeserializeCache {
 
@@ -23,7 +13,7 @@ export class DeserializeCache implements IDeserializeCache {
      * so a body under 1 MB blocked the process for tens of seconds. Equal metas still share their number, as they shared the key.
      */
     protected metaNumbersByObject = new WeakMap<object, number>();
-    protected metaNumbersByObjectJson = new Map<string, number>();
+    protected metaNumbersByObjectJson = new Map<unknown, number>();
     protected metaNumbersByValue = new Map<unknown, number>();
     protected lastMetaNumber = 0;
 
@@ -71,7 +61,7 @@ export class DeserializeCache implements IDeserializeCache {
         let metaNumber = this.metaNumbersByObject.get(meta);
 
         if (metaNumber === undefined) {
-            metaNumber = this.getNumberIn(this.metaNumbersByObjectJson, jsonStringify(meta));
+            metaNumber = this.getNumberIn(this.metaNumbersByObjectJson, createMetaKey(meta));
             this.metaNumbersByObject.set(meta, metaNumber);
         }
 

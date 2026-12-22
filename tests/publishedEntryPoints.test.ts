@@ -47,25 +47,19 @@ describe('deserialize with a mapper from the other published build', () => {
 
     for (const [jsonaBuild, mapperBuild] of [[0, 1], [1, 0]] as const) {
         describe(`Jsona from ${BUILD_NAMES[jsonaBuild]}, SwitchCaseJsonMapper from ${BUILD_NAMES[mapperBuild]}`, () => {
-            /** Only 16 units of the budget left, so missing accounting cannot allocate a large graph here. */
-            const createJsona = (mapperOptions: object) => {
-                const { Jsona, JsonDeserializer } = builds[jsonaBuild];
-                const { SwitchCaseJsonMapper } = builds[mapperBuild];
-                class AlmostSpent extends JsonDeserializer {
-                    protected repeatedModelsWork = 1000000 - 16;
-                }
-                return new Jsona({ JsonDeserializer: AlmostSpent, jsonPropertiesMapper: new SwitchCaseJsonMapper(mapperOptions) });
-            };
+            /** Hardly any work allowed, so missing accounting cannot allocate a large graph here. */
+            const deserialize = (mapperOptions: object, body: ReturnType<typeof list>) =>
+                new builds[jsonaBuild].Jsona({ jsonPropertiesMapper: new builds[mapperBuild].SwitchCaseJsonMapper(mapperOptions) })
+                    .deserialize(body, { repeatedModelsWorkLimit: 16 });
 
             for (const [label, payload, distinct, mapperOptions] of cases) {
                 it(`charges for converting ${label} before mapping another copy`, () => {
-                    expect(() => createJsona(mapperOptions).deserialize(list(payload, distinct))).to.throw(Error, /repeated models exceed the work limit/);
+                    expect(() => deserialize(mapperOptions, list(payload, distinct))).to.throw(Error, /repeated models exceed the work limit/);
                 });
             }
 
             it('does not charge for nested values the mapper passes through unconverted', () => {
-                const jsona = createJsona({ camelizeAttributes: false, camelizeMeta: false });
-                const model = jsona.deserialize(list({ attributes: nested, meta: nested }, true)) as TJsonaModel;
+                const model = deserialize({ camelizeAttributes: false, camelizeMeta: false }, list({ attributes: nested, meta: nested }, true)) as TJsonaModel;
                 expect(model.items[0].outer).to.equal(model.items[1].outer);
             });
         });

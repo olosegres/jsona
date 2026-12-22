@@ -1,13 +1,14 @@
 /**
  * Untrusted bodies: bound repeated mapping, validate identifiers, avoid ambiguous keys,
  * and keep whole models and parser excerpts out of diagnostics.
- * Prototype keys (`__proto__`, `constructor`) are covered in prototypePollution.test.ts.
+ * Prototype keys (`__proto__`, `constructor`) are covered in prototypePollution.test.ts. Loose but harmless input (null or [] for an
+ * object, a missing type) must keep its 1.14.0 result: baselineCompatibility.test.ts.
  */
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { expect } from 'chai';
 import Jsona, { JsonPropertiesMapper, SwitchCaseJsonMapper } from '../src';
 import { DeserializeCache } from '../src/cache';
-import JsonDeserializer from '../src/builders/JsonDeserializer';
 import type { TJsonaModel, TJsonApiData } from '../src/JsonaTypes';
 
 const deserializeErrorPattern = /^Jsona can not deserialize/;
@@ -110,28 +111,41 @@ describe('deserialize: work stays proportional to the body', () => {
         expect(() => new Jsona().deserialize(body)).to.throw(Error, deserializeErrorPattern);
     });
 
-    it('serializes the meta of a resource once, however many linkages reach it', () => {
-        const meta = { note: 'x'.repeat(50000) };
-        const body = {
-            data: { type: 'list', id: '1', relationships: { items: { data: Array.from({ length: 2000 }, () => ({ type: 'item', id: '1' })) } } },
-            included: [{ type: 'item', id: '1', meta, attributes: { name: 'first' } }],
-        };
-        const originalStringify = JSON.stringify;
-        let stringifiedLength = 0;
-        JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
-            const result = originalStringify(...args);
-            stringifiedLength += result?.length ?? 0;
-            return result;
-        }) as typeof JSON.stringify;
+    const longMeta = { note: 'x'.repeat(50000) };
+    const list = (items: object[]) => ({ type: 'list', id: '1', relationships: { items: { data: items } } });
+    const bodiesWithOneLongMeta = [
+        ['a resource', {
+            data: list(Array.from({ length: 2000 }, () => ({ type: 'item', id: '1' }))),
+            included: [{ type: 'item', id: '1', meta: longMeta, attributes: { name: 'first' } }],
+        }],
+        // id 0 is never cached, so every one of the 1000 models of the item looks the tag up by its linkage meta
+        ['a linkage in a resource built many times', {
+            data: list(Array.from({ length: 1000 }, (_, n) => ({ type: 'item', id: '1', meta: { n } }))),
+            included: [
+                { type: 'item', id: '1', relationships: { tag: { data: { type: 'tag', id: 0, meta: longMeta } } } },
+                { type: 'tag', id: 0, attributes: { name: 'first' } },
+            ],
+        }],
+    ] as const;
+    for (const [label, body] of bodiesWithOneLongMeta) {
+        it(`serializes the meta of ${label} once, however many linkages reach it`, () => {
+            const originalStringify = JSON.stringify;
+            let stringifiedLength = 0;
+            JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+                const result = originalStringify(...args);
+                stringifiedLength += result?.length ?? 0;
+                return result;
+            }) as typeof JSON.stringify;
 
-        try {
-            new Jsona().deserialize(body);
-        } finally {
-            JSON.stringify = originalStringify;
-        }
+            try {
+                new Jsona().deserialize(body as never);
+            } finally {
+                JSON.stringify = originalStringify;
+            }
 
-        expect(stringifiedLength).to.be.below(4 * originalStringify(meta).length);
-    });
+            expect(stringifiedLength).to.be.below(5 * originalStringify(longMeta).length);
+        });
+    }
 
     it('skips empty entries of data and included instead of failing on them', () => {
         const model = new Jsona().deserialize({
@@ -177,7 +191,11 @@ describe('deserialize: type and id follow JSON:API', () => {
                 expect(model.relationshipNames).to.deep.equal(expectedNames);
             });
 
-            for (const [label, id] of [['an object', { $ne: null }], ['an array', ['1']], ['a boolean', true]] as const) {
+            for (const [label, id] of [
+                ['an object', { $ne: null }], ['an object with its own toString', { $ne: null, toString: () => '1' }], ['an array', ['1']],
+                ['an object without prototype', Object.assign(Object.create(null), { $ne: null })],
+                ['an object of another realm', runInNewContext('({ $ne: null })')], ['a Map', new Map([['$ne', null]])],
+            ] as const) {
                 it(`rejects ${label} as a resource id`, () => {
                     expect(() => deserialize({ data: { type: 'comment', id } })).to.throw(Error, deserializeErrorPattern);
                 });
@@ -196,7 +214,7 @@ describe('deserialize: type and id follow JSON:API', () => {
                 });
             }
 
-            for (const [label, type] of [['a number', 42], ['an empty string', ''], ['an object', { a: 1 }], ['missing', undefined]] as const) {
+            for (const [label, type] of [['an object', { a: 1 }], ['an array', ['a']], ['a class instance', new Date()]] as const) {
                 it(`rejects a resource type that is ${label} with a clear error`, () => {
                     expect(() => deserialize({ data: { type, id: '1' } })).to.throw(Error, deserializeErrorPattern);
                 });
@@ -206,11 +224,6 @@ describe('deserialize: type and id follow JSON:API', () => {
                     expect(() => deserialize(body)).to.throw(Error, deserializeErrorPattern);
                 });
             }
-
-            it('rejects a linkage that is not an object', () => {
-                const body = { data: { type: 'comment', id: '1', relationships: { tags: { data: ['x'] } } } };
-                expect(() => deserialize(body)).to.throw(Error, deserializeErrorPattern);
-            });
 
             it('accepts numeric ids, a resource without id and a null id as before', () => {
                 expect(deserialize({ data: { type: 'comment', id: 7 } })).to.deep.equal({ type: 'comment', id: 7 });
@@ -229,10 +242,8 @@ describe('deserialize: type and id follow JSON:API', () => {
 });
 
 describe('repeated mapping and model identity', () => {
-    // Leave only 16 units so an accounting regression cannot allocate a large graph in the test.
-    class AlmostSpent extends JsonDeserializer {
-        protected repeatedModelsWork = 1000000 - 16;
-    }
+    /** So little work that an accounting regression cannot allocate a large graph in the test. */
+    const almostNothing = { repeatedModelsWorkLimit: 16 };
     const item = { type: 'item', id: '1' };
     const list = (payload: object, distinct = true) => ({
         data: { type: 'list', id: '1', relationships: { items: { data: [item, distinct ? { ...item, meta: { n: 1 } } : item] } } },
@@ -241,7 +252,7 @@ describe('repeated mapping and model identity', () => {
     const nested = { outer: { values: Array(32).fill(0) } };
     it('charges for every array slot even when null entries are skipped', () => {
         const body = list({ relationships: { tags: { data: Array(32).fill(null) } } });
-        expect(() => new Jsona({ JsonDeserializer: AlmostSpent }).deserialize(body)).to.throw(Error, deserializeErrorPattern);
+        expect(() => new Jsona().deserialize(body, almostNothing)).to.throw(Error, deserializeErrorPattern);
     });
     for (const [label, payload, distinct] of [
         ['empty arrays', { relationships: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`r${i}`, { data: [] }])) }, true],
@@ -249,15 +260,33 @@ describe('repeated mapping and model identity', () => {
         ['converted key text', { attributes: { ['long-name'.repeat(10)]: 1 } }, true],
         ['nested meta', { attributes: {}, meta: nested }, true],
         ['meta without attributes or relationships', { meta: nested }, false],
-        ['nested linkage keys', { relationships: { tag: { data: { type: 'tag', id: 'x'.repeat(64) } } } }, true],
+        ['nested linkage keys', { relationships: { tag: { data: { type: 'tag', id: 'x'.repeat(64 * 16) } } } }, true],
     ] as const) {
         it(`charges for ${label} before mapping another copy`, () => {
-            const jsona = new Jsona({ JsonDeserializer: AlmostSpent, jsonPropertiesMapper: new SwitchCaseJsonMapper({ camelizeMeta: true }) });
-            expect(() => jsona.deserialize(list(payload, distinct))).to.throw(Error, /repeated models exceed the work limit/);
+            const jsona = new Jsona({ jsonPropertiesMapper: new SwitchCaseJsonMapper({ camelizeMeta: true }) });
+            expect(() => jsona.deserialize(list(payload, distinct), almostNothing)).to.throw(Error, /repeated models exceed the work limit/);
         });
     }
+    it('charges for each character of string attributes, which become fields', () => {
+        const jsona = new Jsona({ jsonPropertiesMapper: new SwitchCaseJsonMapper() });
+        expect(() => jsona.deserialize(list({ attributes: 'x'.repeat(32) }), almostNothing)).to.throw(Error, /repeated models exceed the work limit/);
+    });
+    it('charges a linkage as one unit, however long its meta', () => {
+        const body = list({ relationships: { tags: { data: Array.from({ length: 5 }, (_, n) => ({ type: 'tag', id: '1', meta: { n, text: 'x'.repeat(500) } })) } } });
+        // the copy itself, the relationship, five array slots
+        expect(() => new Jsona().deserialize(body, { repeatedModelsWorkLimit: 7 })).to.not.throw();
+        expect(() => new Jsona().deserialize(body, { repeatedModelsWorkLimit: 6 })).to.throw(Error, /repeated models exceed the work limit/);
+    });
+    it('refuses repeated work when the limit is not a number, and allows any with Infinity', () => {
+        const body = list({ attributes: { a: 1 } });
+        expect(() => new Jsona().deserialize(body, { repeatedModelsWorkLimit: NaN })).to.throw(Error, /repeated models exceed the work limit/);
+        const wide = list({ attributes: Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`a${i}`, i])) });
+        wide.data.relationships.items.data = Array.from({ length: 1000 }, (_, n) => ({ ...item, meta: { n } }));
+        expect(() => new Jsona().deserialize(wide)).to.throw(Error, /repeated models exceed the work limit/);
+        expect((new Jsona().deserialize(wide, { repeatedModelsWorkLimit: Infinity }) as TJsonaModel).items).to.have.length(1000);
+    });
     it('does not charge for nested values passed through by reference', () => {
-        const model = new Jsona({ JsonDeserializer: AlmostSpent }).deserialize(list({ attributes: nested, meta: nested })) as TJsonaModel;
+        const model = new Jsona().deserialize(list({ attributes: nested, meta: nested }), almostNothing) as TJsonaModel;
         expect(model.items[0].outer).to.equal(model.items[1].outer);
     });
     for (const reverse of [false, true]) {
@@ -284,26 +313,17 @@ describe('validation before lookup', () => {
     const deserialize = (body: unknown) => new Jsona().deserialize(body as never);
     const root = { type: 'root', id: '1' };
     const linked = (data: unknown) => ({ ...root, relationships: { child: { data } } });
-    for (const field of ['attributes', 'relationships', 'meta']) {
-        it(`rejects invalid ${field} containers`, () => {
-            for (const value of ['abc', [], false]) {
-                expect(() => deserialize({ data: { ...root, [field]: value } })).to.throw(Error, deserializeErrorPattern);
-            }
-        });
-    }
-    for (const value of [false, 0, '']) {
-        it(`rejects ${JSON.stringify(value)} instead of skipping malformed data`, () => {
-            for (const data of [value, [value], linked(value), linked([value])]) {
-                expect(() => deserialize({ data })).to.throw(Error, /resource or a resource linkage is not an object$/);
-            }
-        });
-    }
     for (const field of ['id', 'type']) {
-        it(`validates ${field} before coercion in either index and in unused included records`, () => {
-            const invalid = { ...root, [field]: { toString: 'private' } };
-            for (const body of [{ data: [linked(root), invalid] }, { data: linked(root), included: [invalid] }, { data: root, included: [invalid] }]) {
+        it(`never lets an invalid ${field} reach a model, nor coerces it in either index`, () => {
+            const invalid = { ...root, [field]: { toString: 'private' }, attributes: { forged: true } };
+            for (const body of [{ data: [linked(root), invalid] }, { data: linked(invalid) }, { data: linked({ ...root, id: '2' }), included: [{ ...linked(invalid), id: '2' }] }]) {
                 expect(() => deserialize(body)).to.throw(Error, new RegExp(`^Jsona can not deserialize, "${field}"`));
             }
+            // no linkage can reach these records
+            expect(deserialize({ data: root, included: [invalid] })).to.deep.equal(root);
+            expect(deserialize({ data: linked({ type: 'root', id: '2' }), included: [invalid] })).to.deep.equal({
+                ...root, child: { type: 'root', id: '2' }, relationshipNames: ['child'],
+            });
         });
     }
     for (const mapper of [new JsonPropertiesMapper(), new SwitchCaseJsonMapper()]) {
@@ -316,7 +336,7 @@ describe('validation before lookup', () => {
         for (const lazy of [false, true]) {
             it(`${mapper.constructor.name}: rejects invalid Redux identifiers before resolution or fallback (lazy=${lazy})`, () => {
                 for (const target of [{}, { 1: { id: '1' } }]) {
-                    for (const invalid of [{ type: 'child', id: ['1'] }, { type: ['child'], id: '1' }, { type: '', id: '1' }, false]) {
+                    for (const invalid of [{ type: 'child', id: ['1'] }, { type: ['child'], id: '1' }, { type: 'child', id: { $ne: null } }]) {
                         for (const data of [invalid, [invalid]]) {
                             const reduxObject = { root: { 1: linked(data) }, child: target };
                             expect(() => (jsona.denormalizeReduxObject({
@@ -406,7 +426,7 @@ describe('type + id keys never collide', () => {
     });
 });
 
-describe('invalid bodies fail loudly without logging models or parser excerpts', () => {
+describe('invalid bodies are reported without logging models or parser excerpts', () => {
     let logged: unknown[][];
     const originalWarn = console.warn;
     const originalError = console.error;
@@ -422,40 +442,34 @@ describe('invalid bodies fail loudly without logging models or parser excerpts',
         console.error = originalError;
     });
 
-    it('rejects failed metadata keys without logging or falling back to an empty key', () => {
-        const root = { type: 'root', id: '1' };
-        for (const meta of [{ toJSON() { throw new Error('private'); } }, { toJSON: () => undefined }]) {
-            const linked = { ...root, relationships: { child: { data: { type: 'child', id: '2', meta } } } };
-            for (const data of [{ ...root, meta }, linked]) {
-                expect(() => new Jsona().deserialize({ data })).to.throw(Error, /^Jsona can not deserialize, meta is not serializable$/);
-            }
+    it('tells metas that can not be serialized apart by identity, without logging the failure', () => {
+        for (const createMeta of [() => ({ toJSON() { throw new Error('private'); } }), () => ({ toJSON: () => undefined }), () => ({ n: BigInt(5) })]) {
+            const [shared, other] = [createMeta(), createMeta()];
+            const items = [shared, shared, other].map((meta) => ({ type: 'item', id: '1', meta }));
+            const model = new Jsona().deserialize({
+                data: { type: 'list', id: '1', meta: createMeta(), relationships: { items: { data: items } } },
+                included: [{ type: 'item', id: '1', attributes: { name: 'a' } }],
+            } as never) as TJsonaModel;
+            expect(model.items[0]).to.equal(model.items[1]);
+            expect(model.items[0]).to.not.equal(model.items[2]);
+            expect(model.items.map((item: TJsonaModel) => item.resourceIdObjMeta)).to.deep.equal([shared, shared, other]);
         }
         expect(logged).to.deep.equal([]);
     });
 
-    it('throws on a body that is not valid JSON, without echoing the body or logging it', () => {
-        let thrown: unknown;
-        try {
-            new Jsona().deserialize('{"password":hunter2-secret}');
-        } catch (e) {
-            thrown = e;
-        }
-
-        expect(thrown).to.be.instanceOf(Error);
-        expect((thrown as Error).message).to.match(deserializeErrorPattern);
-        expect((thrown as Error).message).to.not.include('hunter2');
-        expect(logged).to.deep.equal([]);
+    it('returns undefined for a body that is not valid JSON, with a warning that does not echo it', () => {
+        expect(new Jsona().deserialize('{"password":hunter2-secret}')).to.equal(undefined);
+        expect(logged).to.have.length(1);
+        expect(logged.flat().map(String).join()).to.match(/^Jsona: deserialize /).and.not.include('hunter2');
     });
 
-    for (const body of ['null', '5', '"text"', '[]', '[{"type":"a","id":"1"}]']) {
-        it(`throws a clear error on the body ${body}, which is not a JSON:API document`, () => {
-            expect(() => new Jsona().deserialize(body)).to.throw(Error, deserializeErrorPattern);
+    for (const body of ['null', '5', '"private"', '[]', '[{"type":"private","id":"1"}]']) {
+        it(`returns undefined with a warning for the body ${body}, which is not a JSON:API document`, () => {
+            expect(new Jsona().deserialize(body)).to.equal(undefined);
+            expect(logged).to.have.length(1);
+            expect(logged.flat().map(String).join()).to.match(/^Jsona: deserialize /).and.not.include('private');
         });
     }
-
-    it('throws a clear error when an array is passed as the parsed body', () => {
-        expect(() => new Jsona().deserialize([] as never)).to.throw(Error, deserializeErrorPattern);
-    });
 
     it('still returns undefined for an empty document and for null data', () => {
         expect(new Jsona().deserialize('{"data":null}')).to.equal(undefined);
@@ -474,11 +488,10 @@ describe('invalid bodies fail loudly without logging models or parser excerpts',
     });
 
     it('does not log a related model that has no type', () => {
-        new Jsona().serialize({
-            stuff: { type: 'order', id: '1', buyer: { id: '2', card: secret }, items: [{ id: '3', card: secret }], relationshipNames: ['buyer', 'items'] },
-            includeNames: ['buyer'],
-        });
-        expect(logged.length).to.be.above(0);
+        const stuff = { type: 'order', id: '1', buyer: { id: '2', card: secret }, items: [{ id: '3', card: secret }], relationshipNames: ['buyer', 'items'] };
+        new Jsona().serialize({ stuff });
+        expect(logged.length).to.equal(2);
+        expect(() => new Jsona().serialize({ stuff, includeNames: ['buyer'] })).to.throw(Error, /type of a related model is not set or incorrect$/);
         checkLogsHaveNoSecret();
     });
 

@@ -4,6 +4,7 @@ import {
     TJsonaRelationships,
     TJsonApiBody,
     TJsonApiData,
+    TJsonApiRelation,
     IJsonaDeserializer,
     IDeserializeCache,
     TResourceIdObj,
@@ -11,30 +12,34 @@ import {
 } from '../JsonaTypes.js';
 import {
     checkIsPrototypeSetterKey,
-    checkIsRecord,
-    checkIsReservedMemberName,
+    checkIsScalar,
     checkIsValidResourceId,
-    checkIsValidResourceType,
     createLookupObject,
+    createMetaKey,
     createResourceKey,
     getModelIdentity,
+    getOwnProperty,
     isPlainObject,
     warnIfIdentityReplaced,
 } from '../utils.js';
-import { jsonStringify } from '../cache.js';
 
 /**
- * Repeated models may copy fields, convert nested values and resolve linkages. Allow the larger
- * of the floor and the factor times the work of all first models. m linkages with distinct meta
- * to one resource of width w would otherwise cost m × w, quadratic in the body: a few hundred KB exhaust the memory.
+ * Repeated models may copy fields, convert nested values and resolve linkages. m linkages with distinct meta to one resource of
+ * width w cost m × w, quadratic in the body: a few hundred KB could exhaust the memory. So their work may not exceed the larger of
+ * the floor and the factor times the size of all first models. The floor allows 1300 members of one group, each linking the group
+ * with its own meta; TDeserializeOptions.repeatedModelsWorkLimit replaces both.
  */
-const REPEATED_MODELS_WORK_FLOOR = 1000000;
+const REPEATED_MODELS_WORK_FLOOR = 1900000;
 const REPEATED_MODELS_WORK_FACTOR = 10;
+
+/** Resolving a linkage costs about the same as copying a field, until its type and id are long: a unit more per this many characters. */
+const LINKAGE_CHARACTERS_PER_WORK_UNIT = 64;
 
 /** A resource object already built at least once: its models by the meta of the linkage that reached it, and what one model costs. */
 type TBuiltResource = {
-    work: number;
-    modelsByLinkageMeta: Map<string | undefined, TJsonaModel>;
+    /** Counted when the resource is built a second time: most never are. */
+    work?: number;
+    modelsByLinkageMeta: Map<unknown, TJsonaModel>;
 };
 
 type TCaseConversion = Required<Pick<SwitchCaseJsonMapperOptionsType, 'camelizeAttributes' | 'camelizeRelationships' | 'camelizeMeta'>>;
@@ -66,57 +71,69 @@ const countConversion = (value: unknown): number => {
     return work;
 };
 
-/** Each repeated parent also repeats its children's lookups, even on cache hits. */
-const countResourceWork = (data: TJsonApiData, mapper: IJsonPropertiesMapper): number => {
+const countCharacters = (value: unknown): number => (typeof value === 'string' ? value.length : 0);
+
+/**
+ * What a resource costs. `work`: building one more model of it; each repeated parent also repeats its children's lookups, even on
+ * cache hits. `size`: roughly its characters in the body, which the allowance for repeated work grows with.
+ */
+const countResource = (
+    data: TJsonApiData,
+    mapper: IJsonPropertiesMapper,
+    getMetaKey: (meta: unknown) => unknown,
+): { work: number, size: number } => {
     const conversion = readCaseConversion(mapper);
-    let work = 1;
-    if (data.attributes) {
-        work += conversion.camelizeAttributes ? countConversion(data.attributes) : Object.keys(data.attributes).length;
+    const { attributes, relationships, meta } = data;
+    let common = 1;
+    if (attributes) {
+        const isConverted = conversion.camelizeAttributes && typeof attributes === 'object';
+        common += isConverted ? countConversion(attributes) : Object.keys(attributes).length;
     }
-    if (data.meta && conversion.camelizeMeta) work += countConversion(data.meta);
-    if (data.relationships) {
-        for (const name of Object.keys(data.relationships)) {
-            work += 1 + (conversion.camelizeRelationships ? name.length : 0);
-            const relation = data.relationships[name];
-            if (relation == null || checkIsPrototypeSetterKey(name)) continue;
-            // 1.14.0 and 1.14.4 ignored such a value under a reserved name; an API that sends one keeps working.
-            if (!checkIsRecord(relation) && checkIsReservedMemberName(name)) continue;
-            if (!checkIsRecord(relation)) throw new Error('Jsona can not deserialize, a relationship is not an object');
-            const linkage = relation.data;
-            if (Array.isArray(linkage)) work += linkage.length;
-            for (const item of Array.isArray(linkage) ? linkage : [linkage]) {
-                if (item == null) continue;
-                assertResourceShape(item);
-                work += item.type.length + (typeof item.id === 'string' ? item.id.length : 0);
-                if (item.meta) work += jsonStringify(item.meta).length;
-            }
+    if (meta && conversion.camelizeMeta) common += countConversion(meta);
+    let linkageWork = 0;
+    let linkageSize = 0;
+    for (const name of Object.keys(relationships || {})) {
+        common += 1 + (conversion.camelizeRelationships ? name.length : 0);
+        const linkage: unknown = relationships[name]?.data;
+        if (Array.isArray(linkage)) common += linkage.length;
+        for (const item of Array.isArray(linkage) ? linkage : [linkage]) {
+            if (!item) continue;
+            const characters = countCharacters(item.type) + countCharacters(item.id);
+            linkageWork += Math.floor(characters / LINKAGE_CHARACTERS_PER_WORK_UNIT);
+            linkageSize += characters + (item.meta ? countCharacters(getMetaKey(item.meta)) : 0);
         }
     }
 
-    return work;
+    return { work: common + linkageWork, size: common + linkageSize };
 };
 
-/** Throws unless the value is a resource object or a resource identifier object with a valid `type` and `id`; the error names no input. */
-const assertResourceShape = (value: unknown): void => {
-    if (!checkIsRecord(value)) {
-        throw new Error('Jsona can not deserialize, a resource or a resource linkage is not an object');
-    }
-
-    const { type, id } = value as TResourceIdObj;
-
-    if (!checkIsValidResourceType(type)) {
-        throw new Error('Jsona can not deserialize, "type" of a resource must be a non-empty string');
+/** Throws when `type` or `id` of a resource or a linkage is an object or an array; the error quotes no input. */
+const assertResourceIdentity = ({ type, id }: Partial<TResourceIdObj>): void => {
+    if (!checkIsScalar(type)) {
+        throw new Error('Jsona can not deserialize, "type" of a resource must be a string');
     }
 
     if (!checkIsValidResourceId(id)) {
         throw new Error('Jsona can not deserialize, "id" of a resource must be a string or a number');
     }
-    for (const name of ['attributes', 'relationships', 'meta']) {
-        if (value[name] !== undefined && !checkIsRecord(value[name])) {
-            throw new Error(`Jsona can not deserialize, "${name}" must be an object`);
-        }
-    }
 };
+
+/** Whether a linkage can reach this record at all. An invalid type or id is no error until something is built from the record. */
+const checkIsReachable = (item: TJsonApiData | null | undefined): boolean =>
+    Boolean(item) && checkIsScalar(item.type) && checkIsValidResourceId(item.id);
+
+type TResourcesByKey = { [key: string]: TJsonApiData };
+
+const createResourcesByKey = (items: unknown, createKey: (type: unknown, id: unknown) => string): TResourcesByKey => {
+    const resources = createLookupObject<TJsonApiData>();
+    for (const item of Array.isArray(items) ? items : []) {
+        if (checkIsReachable(item)) resources[createKey(item.type, item.id)] = item;
+    }
+    return resources;
+};
+
+/** The keys of buildDataInObject and buildIncludedInObject, which applications' subclasses read and return. Two pairs may share one. */
+const createPublicKey = (type: unknown, id: unknown): string => `${type}${id}`;
 
 export class JsonDeserializer implements IJsonaDeserializer {
 
@@ -128,8 +145,16 @@ export class JsonDeserializer implements IJsonaDeserializer {
     protected includedInObject;
     /** Independent of cache hits: track work per resource and memoize models with members before descent. */
     protected builtResources = new WeakMap<TJsonApiData, TBuiltResource>();
-    protected firstModelsWork = 0;
+    /** Sized only when repeated models exceed the floor, which most bodies never do. */
+    protected firstModelsToSize: TJsonApiData[] = [];
+    protected firstModelsSize = 0;
     protected repeatedModelsWork = 0;
+    protected repeatedModelsWorkLimit?: number;
+    /** Each meta object is serialized once, however many times its linkage is resolved. */
+    protected metaKeys = new WeakMap<object, unknown>();
+    /** Collision-free indexes, built only when two resources share a public key. */
+    protected collisionFreeData?: TResourcesByKey;
+    protected collisionFreeIncluded?: TResourcesByKey;
 
     constructor(propertiesMapper, deserializeCache, options) {
         this.setPropertiesMapper(propertiesMapper);
@@ -142,6 +167,8 @@ export class JsonDeserializer implements IJsonaDeserializer {
         if (options.preferNestedDataFromData) {
             this.preferNestedDataFromData = true;
         }
+
+        this.repeatedModelsWorkLimit = options.repeatedModelsWorkLimit;
     }
 
     setDeserializeCache(dc): void {
@@ -160,14 +187,12 @@ export class JsonDeserializer implements IJsonaDeserializer {
         const {data} = this.body;
         let stuff;
 
-        // Validate even unreferenced included records before any model can be returned.
-        this.buildIncludedInObject();
         if (Array.isArray(data)) {
             stuff = [];
             const collectionLength = data.length;
 
             for (let i = 0; i < collectionLength; i++) {
-                if (data[i] != null) {
+                if (data[i]) {
                     const model = this.buildModelByData(data[i]);
 
                     if (model) {
@@ -175,64 +200,31 @@ export class JsonDeserializer implements IJsonaDeserializer {
                     }
                 }
             }
-        } else if (data != null) {
+        } else if (data) {
             stuff = this.buildModelByData(data);
         }
 
         return stuff;
     }
 
+    /**
+     * Calls itself through buildRelationsByData once per link of a chain. Work that ends before the next link is in methods of its own,
+     * to keep both stack frames small: they decide how long a chain of linked resources can be.
+     */
     buildModelByData(data: TJsonApiData, resourceIdObj?: TResourceIdObj): TJsonaModel {
-        assertResourceShape(data);
+        assertResourceIdentity(data);
 
-        const cachedModel = this.dc.getCachedModel(data, resourceIdObj);
+        const existingModel = this.dc.getCachedModel(data, resourceIdObj) || this.getBuiltModel(data, resourceIdObj);
 
-        if (cachedModel) {
-            return cachedModel;
+        if (existingModel) {
+            return existingModel;
         }
 
-        // Preserve the default cache's separate primary slot for cacheable ids. For uncached ids a
-        // back-edge without meta must still find the primary model. No JSON meta encodes as ''.
-        const hasMembersToBuild = Boolean(data.attributes || data.relationships);
-        const linkageMetaKey = !resourceIdObj && data.id ? undefined : resourceIdObj?.meta ? jsonStringify(resourceIdObj.meta) : '';
-        let builtResource = this.builtResources.get(data);
-        const builtModel = builtResource?.modelsByLinkageMeta.get(linkageMetaKey);
-
-        if (builtModel) {
-            return builtModel;
-        }
-
-        // Meta-only models stay fresh per linkage, but camelizing them still makes a deep copy.
-        if (hasMembersToBuild || (data.meta && readCaseConversion(this.pm).camelizeMeta)) {
-            builtResource = builtResource ? this.countRepeatedModel(builtResource) : this.countFirstModel(data);
-        }
-
-        const model = this.pm.createModel(data.type);
-
-        // both should be done before this.pm.setRelationships(model, relationships): a relationship back to this resource finds it
-        this.dc.handleModel(model, data, resourceIdObj);
-        if (hasMembersToBuild) builtResource.modelsByLinkageMeta.set(linkageMetaKey, model);
+        // registers the model before its relationships are built: a relationship back to this resource finds it
+        const model = this.createModel(data, resourceIdObj);
 
         if (model) {
-            this.pm.setId(model, data.id);
-            const identity = getModelIdentity(model);
-
-            if (data.attributes) {
-                this.pm.setAttributes(model, data.attributes);
-            }
-
-            if (data.meta && this.pm.setMeta) {
-                this.pm.setMeta(model, data.meta);
-            }
-
-            if (data.links && this.pm.setLinks) {
-                this.pm.setLinks(model, data.links);
-            }
-
-            if (resourceIdObj?.meta) {
-                this.pm.setResourceIdObjMeta(model, resourceIdObj.meta);
-            }
-
+            const identity = this.setMembers(model, data, resourceIdObj);
             const relationships: null | TJsonaRelationships = this.buildRelationsByData(data, model);
 
             if (relationships) {
@@ -245,161 +237,222 @@ export class JsonDeserializer implements IJsonaDeserializer {
         return model;
     }
 
+    /**
+     * Preserve the default cache's separate primary slot for cacheable ids. For uncached ids a
+     * back-edge without meta must still find the primary model. No JSON meta encodes as ''.
+     */
+    protected getLinkageMetaKey(data: TJsonApiData, resourceIdObj?: TResourceIdObj): unknown {
+        if (!resourceIdObj && data.id) {
+            return undefined;
+        }
+
+        return resourceIdObj?.meta ? this.getMetaKey(resourceIdObj.meta) : '';
+    }
+
+    protected getBuiltModel(data: TJsonApiData, resourceIdObj?: TResourceIdObj): TJsonaModel | undefined {
+        return this.builtResources.get(data)?.modelsByLinkageMeta.get(this.getLinkageMetaKey(data, resourceIdObj));
+    }
+
+    /** Counts the work, then creates an empty model and registers it in the cache and among the built ones. */
+    protected createModel(data: TJsonApiData, resourceIdObj?: TResourceIdObj): TJsonaModel {
+        const hasMembersToBuild = Boolean(data.attributes || data.relationships);
+        let builtResource = this.builtResources.get(data);
+
+        // Meta-only models stay fresh per linkage, but camelizing them still makes a deep copy.
+        if (hasMembersToBuild || (data.meta && readCaseConversion(this.pm).camelizeMeta)) {
+            builtResource = builtResource ? this.countRepeatedModel(data, builtResource) : this.countFirstModel(data);
+        }
+
+        const model = this.pm.createModel(data.type);
+
+        this.dc.handleModel(model, data, resourceIdObj);
+
+        if (hasMembersToBuild) {
+            builtResource.modelsByLinkageMeta.set(this.getLinkageMetaKey(data, resourceIdObj), model);
+        }
+
+        return model;
+    }
+
+    /** Sets everything but relationships. Returns the model's identity as it was before the attributes. */
+    protected setMembers(model: TJsonaModel, data: TJsonApiData, resourceIdObj?: TResourceIdObj): unknown[] {
+        this.pm.setId(model, data.id);
+        const identity = getModelIdentity(model);
+
+        if (data.attributes) {
+            this.pm.setAttributes(model, data.attributes);
+        }
+
+        if (data.meta && this.pm.setMeta) {
+            this.pm.setMeta(model, data.meta);
+        }
+
+        if (data.links && this.pm.setLinks) {
+            this.pm.setLinks(model, data.links);
+        }
+
+        if (resourceIdObj?.meta) {
+            this.pm.setResourceIdObjMeta(model, resourceIdObj.meta);
+        }
+
+        return identity;
+    }
+
+    protected getMetaKey = (meta: unknown): unknown => {
+        if (typeof meta !== 'object' || meta === null) {
+            return createMetaKey(meta);
+        }
+
+        let metaKey = this.metaKeys.get(meta);
+
+        if (metaKey === undefined) {
+            metaKey = createMetaKey(meta);
+            this.metaKeys.set(meta, metaKey);
+        }
+
+        return metaKey;
+    };
+
     protected countFirstModel(data: TJsonApiData): TBuiltResource {
-        const builtResource: TBuiltResource = { work: countResourceWork(data, this.pm), modelsByLinkageMeta: new Map() };
+        const builtResource: TBuiltResource = { modelsByLinkageMeta: new Map() };
         this.builtResources.set(data, builtResource);
-        this.firstModelsWork += builtResource.work;
+        this.firstModelsToSize.push(data);
         return builtResource;
     }
 
-    protected countRepeatedModel(builtResource: TBuiltResource): TBuiltResource {
+    protected countRepeatedModel(data: TJsonApiData, builtResource: TBuiltResource): TBuiltResource {
+        builtResource.work ??= countResource(data, this.pm, this.getMetaKey).work;
         this.repeatedModelsWork += builtResource.work;
-        const allowedWork = Math.max(REPEATED_MODELS_WORK_FLOOR, REPEATED_MODELS_WORK_FACTOR * this.firstModelsWork);
 
-        if (this.repeatedModelsWork > allowedWork) {
+        // "not within", so that a limit that is NaN refuses instead of allowing everything
+        if (!(this.repeatedModelsWork <= (this.repeatedModelsWorkLimit ?? this.getAllowedWork()))) {
             throw new Error('Jsona can not deserialize, repeated models exceed the work limit');
         }
 
         return builtResource;
     }
 
+    protected getAllowedWork(): number {
+        if (this.repeatedModelsWork > REPEATED_MODELS_WORK_FLOOR) {
+            for (const data of this.firstModelsToSize) {
+                this.firstModelsSize += countResource(data, this.pm, this.getMetaKey).size;
+            }
+            this.firstModelsToSize = [];
+        }
+
+        return Math.max(REPEATED_MODELS_WORK_FLOOR, REPEATED_MODELS_WORK_FACTOR * this.firstModelsSize);
+    }
+
     buildRelationsByData(data: TJsonApiData, model: TJsonaModel): TJsonaRelationships | null {
         const readyRelations = {};
 
-        if (data.relationships) {
-            // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype.
-            const relationNames = Object.keys(data.relationships).filter((k) => !checkIsPrototypeSetterKey(k));
+        // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype.
+        for (const k of Object.keys(data.relationships || {})) {
+            const relation = data.relationships[k];
 
-            for (const k of relationNames) {
-                const relation = data.relationships[k];
-
-                if (!relation) {
-                    continue;
-                }
-
-                if (Array.isArray(relation.data)) {
-                    readyRelations[k] = [];
-
-                    const relationDataLength = relation.data.length;
-                    let resourceIdObj;
-
-                    for (let i = 0; i < relationDataLength; i++) {
-                        resourceIdObj = relation.data[i];
-
-                        if (resourceIdObj == null) {
-                            continue;
-                        }
-
-                        assertResourceShape(resourceIdObj);
-
-                        let dataItem = this.buildDataFromIncludedOrData(
-                            resourceIdObj.id,
-                            resourceIdObj.type
-                        );
-                        readyRelations[k].push(
-                            this.buildModelByData(dataItem, resourceIdObj)
-                        );
-                    }
-                } else if (relation.data != null) {
-                    assertResourceShape(relation.data);
-                    let dataItem = this.buildDataFromIncludedOrData(relation.data.id, relation.data.type);
-                    readyRelations[k] = this.buildModelByData(dataItem, relation.data);
-                } else if (relation.data === null) {
-                    readyRelations[k] = null;
-                }
-
-                if (relation.links) {
-                    const {setRelationshipLinks} = this.pm;
-                    if (setRelationshipLinks) {
-                        setRelationshipLinks(model, k, relation.links);
-                    }
-                }
-
-                if (relation.meta) {
-                    const {setRelationshipMeta} = this.pm;
-                    if (setRelationshipMeta) {
-                        setRelationshipMeta(model, k, relation.meta);
-                    }
-                }
+            if (!relation || checkIsPrototypeSetterKey(k)) {
+                continue;
             }
+
+            if (Array.isArray(relation.data)) {
+                readyRelations[k] = [];
+
+                for (let i = 0; i < relation.data.length; i++) {
+                    if (relation.data[i]) {
+                        readyRelations[k].push(this.buildModelByData(this.findLinkedData(relation.data[i]), relation.data[i]));
+                    }
+                }
+            } else if (relation.data) {
+                readyRelations[k] = this.buildModelByData(this.findLinkedData(relation.data), relation.data);
+            } else if (relation.data === null) {
+                readyRelations[k] = null;
+            }
+
+            this.setRelationshipExtras(model, k, relation);
         }
 
-        if (Object.keys(readyRelations).length) {
-            return <TJsonaRelationships> readyRelations;
+        return Object.keys(readyRelations).length ? readyRelations : null;
+    }
+
+    protected findLinkedData(resourceIdObj: TResourceIdObj): TJsonApiData {
+        assertResourceIdentity(resourceIdObj);
+
+        return this.buildDataFromIncludedOrData(resourceIdObj.id, resourceIdObj.type);
+    }
+
+    protected setRelationshipExtras(model: TJsonaModel, relationName: string, { links, meta }: Partial<TJsonApiRelation>): void {
+        const { setRelationshipLinks, setRelationshipMeta } = this.pm;
+
+        if (links && setRelationshipLinks) {
+            setRelationshipLinks(model, relationName, links);
         }
 
-        return null;
+        if (meta && setRelationshipMeta) {
+            setRelationshipMeta(model, relationName, meta);
+        }
     }
 
     buildDataFromIncludedOrData(id: string | number, type: string): TJsonApiData {
+        const found = this.preferNestedDataFromData
+            ? this.findInData(type, id) || this.findInIncluded(type, id)
+            : this.findInIncluded(type, id) || this.findInData(type, id);
 
-        if (this.preferNestedDataFromData) {
-            const dataObject = this.buildDataInObject();
-            const dataItemFromData = dataObject[createResourceKey(type, id)];
-
-            if (dataItemFromData) {
-                return dataItemFromData;
-            }
-        }
-
-        const includedObject = this.buildIncludedInObject();
-        const dataItemFromIncluded = includedObject[createResourceKey(type, id)];
-
-        if (dataItemFromIncluded) {
-            return dataItemFromIncluded;
-        }
-
-        if (!this.preferNestedDataFromData) {
-            const dataObject = this.buildDataInObject();
-            const dataItemFromData = dataObject[createResourceKey(type, id)];
-
-            if (dataItemFromData) {
-                return dataItemFromData;
-            }
-        }
-
-        return { id: id, type: type };
+        return found || { id: id, type: type };
     }
 
+    /** Resources of `data` by type + id. When two share a key, the last one is here; buildDataFromIncludedOrData finds both. */
     buildDataInObject(): { [key: string]: TJsonApiData } {
-        if (!this.dataInObject) {
-            // Keyed by type and id from the input: no prototype, so no key resolves to an inherited member.
-            this.dataInObject = createLookupObject<TJsonApiData>();
-
-            const { data } = this.body;
-            const items = Array.isArray(data) ? data : [data];
-
-            for (const item of items) {
-                if (item != null) {
-                    assertResourceShape(item);
-                    this.dataInObject[createResourceKey(item.type, item.id)] = item;
-                }
-            }
-        }
+        this.dataInObject ??= createResourcesByKey(this.getDataItems(), createPublicKey);
 
         return this.dataInObject;
     }
 
+    /** Resources of `included` by type + id, as buildDataInObject. */
     buildIncludedInObject(): { [key: string]: TJsonApiData } {
-        if (!this.includedInObject) {
-            this.includedInObject = createLookupObject<TJsonApiData>();
-
-            const { included } = this.body;
-
-            if (included != null && !Array.isArray(included)) {
-                throw new Error('Jsona can not deserialize, "included" must be an array');
-            }
-            if (Array.isArray(included)) {
-                for (const item of included) {
-                    if (item != null) {
-                        assertResourceShape(item);
-                        this.includedInObject[createResourceKey(item.type, item.id)] = item;
-                    }
-                }
-            }
-        }
+        this.includedInObject ??= createResourcesByKey(this.body.included, createPublicKey);
 
         return this.includedInObject;
+    }
+
+    protected getDataItems(): TJsonApiData[] {
+        const { data } = this.body;
+
+        return Array.isArray(data) ? data : [data];
+    }
+
+    protected findInData(type: string, id: string | number): TJsonApiData | undefined {
+        return this.findResource(this.buildDataInObject(), type, id, () =>
+            this.collisionFreeData ??= createResourcesByKey(this.getDataItems(), createResourceKey));
+    }
+
+    protected findInIncluded(type: string, id: string | number): TJsonApiData | undefined {
+        return this.findResource(this.buildIncludedInObject(), type, id, () =>
+            this.collisionFreeIncluded ??= createResourcesByKey(this.body.included, createResourceKey));
+    }
+
+    /**
+     * The public map answers first, as a subclass may have built it. Its key can belong to another resource ("item" + "11" and
+     * "item1" + "1"): then only the collision-free index knows whether the right one is in the body.
+     */
+    protected findResource(
+        publicMap: TResourcesByKey,
+        type: string,
+        id: string | number,
+        getCollisionFreeMap: () => TResourcesByKey,
+    ): TJsonApiData | undefined {
+        const candidate = getOwnProperty<TJsonApiData>(publicMap, createPublicKey(type, id));
+
+        if (!candidate || (candidate.type === type && candidate.id === id)) {
+            return candidate;
+        }
+
+        const resourceKey = createResourceKey(type, id);
+
+        if (checkIsReachable(candidate) && createResourceKey(candidate.type, candidate.id) === resourceKey) {
+            return candidate;
+        }
+
+        return getCollisionFreeMap()[resourceKey];
     }
 
 }

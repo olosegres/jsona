@@ -81,11 +81,13 @@ console.log(town); // will output:
 } */
 ```
 
-`deserialize` checks resource identifiers and limits repeated model construction. It is not a full JSON:API validator. The following errors start with `Jsona can not deserialize` and omit the offending values:
-- the body is a string that is not valid JSON, or the body is not a JSON object (`null`, a number, an array). A document with `"data": null` or without `data` still returns `undefined`;
-- a resource or linkage has a non-object value, a missing or empty `type`, a non-string `type`, or an `id` other than a string or number (absent and `null` ids are accepted). Null entries in resource and linkage arrays are skipped for compatibility;
-- `included` is present and non-null but not an array, or a resource's `attributes`, `relationships` or `meta` is present but not an object. Metadata that fails serialization for a cache key also raises an error;
-- repeated models exceed the work budget. This includes copying relationships, converting nested attributes and, with `camelizeMeta`, converting resource metadata even on otherwise empty resources. The budget reads the mapper's `camelizeAttributes`, `camelizeRelationships` and `camelizeMeta` fields rather than its class, so it also counts a `SwitchCaseJsonMapper` from the other build (ESM or CommonJS) than `Jsona`, and charges a custom mapper with such a field as if it converted.
+`deserialize` is not a JSON:API validator: it reads loose bodies as far as it can. `null` or `[]` in place of `attributes`, `relationships`, `meta` or a single relationship, a missing or numeric `type`, and an `included` that is not an array cause no error. A string that is not valid JSON, or a body that is not an object, gives `undefined` and a `console.warn` that quotes nothing from the body.
+
+Besides a missing body, it throws only in these cases (the message starts with `Jsona can not deserialize` and quotes nothing from the body):
+- the `type` or `id` of a resource or a linkage is an object or an array, which could reach your database query as an operator (`{"$ne": null}`). An instance of a class with its own `toString`, such as an ObjectId, is accepted as an `id`;
+- building the same resources again and again takes too much work. That happens when very many links, each with its own `meta`, lead to one large resource: about 1300 members of one group that lists them all. The limit grows with the body. For a trusted API raise it, for example `deserialize(body, {repeatedModelsWorkLimit: Infinity})`; for untrusted bodies you can lower it.
+
+`denormalizeReduxObject` rejects an object or array as `type` or `id` in the same way.
 
 Both built-in mappers drop an attribute or relationship named `relationshipNames`: JSON:API allows that name, but Jsona uses it to list relationships. With case conversion enabled, `SwitchCaseJsonMapper` drops an attribute such as `relationship-names` that converts to `relationshipNames`, but keeps a relationship named `relationship-names` under its original name.
 
@@ -190,7 +192,9 @@ console.log(newJson); // will output:
 }*/
 ```
 
-Include paths and relationship names are read as the model's own fields or getters its class defines: a relationship named `constructor` or `prototype` works like any other, a name the model does not have (`toString`, say) is ignored, and an `includeNames` path with a `__proto__` step is ignored. Wherever Jsona itself copies keys from input onto an object (model attributes and relationships, the case-switching mappers' conversion, the serializer's attributes and relationships), a `__proto__` key (never a valid JSON:API member name) is dropped. Values Jsona hands over as they are (for example nested attribute objects, `meta` and `links` with the default mapper) are not sanitized. Earlier versions (1.0.0–1.14.1) let `includeNames` paths pollute `Object.prototype` (issue #72).
+A related model without a `type` still goes out, as `{id}` alone, with a `console.error`: leaving it out of a list would tell the backend to remove that relation. When `includeNames` asks for such a model, `serialize` throws.
+
+Include paths and relationship names are read as the model's own fields, or fields and getters it inherits, never as inherited functions: a relationship named `constructor` or `prototype` works like any other, a name the model does not have (`toString`, say) is ignored, and an `includeNames` path with a `__proto__` step is ignored. Wherever Jsona itself copies keys from input onto an object (model attributes and relationships, the case-switching mappers' conversion, the serializer's attributes and relationships), a `__proto__` key (never a valid JSON:API member name) is dropped. Values Jsona hands over as they are (for example nested attribute objects, `meta` and `links` with the default mapper) are not sanitized. Earlier versions (1.0.0–1.14.1) let `includeNames` paths pollute `Object.prototype` (issue #72).
 
 #### denormalizeReduxObject - creates simplified object(s) from reduxObject
 "reduxObject" - result object of [json-api-normalizer](https://github.com/yury-dymov/json-api-normalizer)
@@ -226,6 +230,8 @@ import type { IJsonPropertiesMapper, IModelPropertiesMapper, IDeserializeCache, 
 ```
 Deep imports such as `jsona/lib/JsonaTypes` and `jsona/lib/simplePropertyMappers` (no file extension) work too.
 
+The package ships ES2015 classes. A subclass of a mapper must be compiled for ES2015 or later (TypeScript `target`, Babel presets): compiled to ES5, it throws `Class constructor … cannot be invoked without 'new'`.
+
 It gives unlimited possibilities to integrate Jsona with react, redux, angular2
 
 Example of passing your own [propertyMappers](src/simplePropertyMappers.ts) to Jsona:
@@ -238,11 +244,11 @@ export const dataFormatter = new Jsona({
     jsonPropertiesMapper: MyJsonPropertiesMapper
 });
 ```
-Also, there is built-in [switchCasePropertyMappers](src/switchCasePropertyMappers.ts), that you can use if need to automatically transform property names from kebab, snake, camel case and back. 
+Also, there is built-in [switchCasePropertyMappers](src/switchCasePropertyMappers.ts), that you can use if need to automatically transform property names from kebab, snake, camel case and back. `SwitchCaseModelMapper` treats included models like the primary ones: their relationships go to `relationships`, and their names are converted once.
 
 #### Cache
 For faster creation of simplified objects from json, it uses a cache for already processed json-entity, see [DeserializeCache](src/cache.ts) that uses by default.
-For a resource object with `attributes` or `relationships`, the deserializer memoizes related models by linkage `meta` before following links, even on cache misses. With the default cache and a truthy `id`, the primary model is separate from the related model. For absent, null, zero or empty-string ids, a link without metadata can reuse the primary model itself. Resources with neither `attributes` nor `relationships` get fresh models per linkage by default.
+For a resource object with `attributes` or `relationships`, the deserializer memoizes related models by linkage `meta` before following links, even on cache misses. With the default cache and a truthy `id`, the primary model is separate from the related model. For absent, null, zero or empty-string ids, a link without metadata can reuse the primary model itself. So several links to one resource can give the same model object, even with a cache that returns nothing: changing it in one place changes it everywhere. Resources with neither `attributes` nor `relationships` get fresh models per linkage by default.
 It possible to provide your own [IDeserializeCache](src/JsonaTypes.ts) manager:
 ```javascript
 import Jsona from 'jsona';

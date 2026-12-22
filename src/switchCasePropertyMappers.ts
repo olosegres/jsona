@@ -14,7 +14,6 @@ import {
 import {
     checkIsPrototypeSetterKey,
     checkIsSafeKey,
-    createLookupObject,
     isPlainObject
 } from './utils.js';
 
@@ -72,7 +71,7 @@ export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IMod
 
         // Only the relationship names change case: the values are the related models themselves, which the serializer reads
         // again (their relationshipNames, relationships and nested includes) through this same mapper.
-        const kebabCasedRelationships = createLookupObject<TJsonaRelationships[string]>();
+        const kebabCasedRelationships: TJsonaRelationships = {};
         Object.keys(camelCasedRelationships).forEach((camelName) => {
             const kebabName = this.convertFromCamelCaseString(camelName);
             if (checkIsSafeKey(kebabName)) {
@@ -136,7 +135,8 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
     }
 
     createModel(type: string): TJsonaModel {
-        if (!this.camelizeType) {
+        // an API may send no type, or a number
+        if (!this.camelizeType || typeof type !== 'string') {
             return {type};
         }
 

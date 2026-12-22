@@ -21,23 +21,15 @@ export function checkIsSafeKey(key: unknown): key is string {
 }
 
 /**
- * Whether `key` is a model's own field or a getter its class defines. Any other inherited member never counts: a class's
- * `constructor` and methods, or `toString` / `hasOwnProperty` from Object.prototype.
+ * A model's field for a name that may come from input: its own, or inherited data (a class getter, a base object, a Proxy's `get`).
+ * Never an inherited function (a class's `constructor` and methods) nor a member of Object.prototype: those read as undefined.
  */
-export function checkHasModelProperty(model: unknown, key: string): boolean {
-    if (!model || typeof model !== 'object') {
-        return false;
-    }
+export function getModelProperty(model: TJsonaModel, key: string): unknown {
+    const value = model[key];
     if (Object.prototype.hasOwnProperty.call(model, key)) {
-        return true;
+        return value;
     }
-    for (let current = Object.getPrototypeOf(model); current && current !== Object.prototype; current = Object.getPrototypeOf(current)) {
-        const descriptor = Object.getOwnPropertyDescriptor(current, key);
-        if (descriptor) {
-            return typeof descriptor.get === 'function';
-        }
-    }
-    return false;
+    return typeof value === 'function' || value === Object.prototype[key] ? undefined : value;
 }
 
 /** JSON:API reserves these names for the resource itself: no attribute or relationship may be named `type` or `id`. */
@@ -84,28 +76,56 @@ export function warnIfIdentityReplaced(
     );
 }
 
-/** A resource's `type`: a non-empty string (JSON:API), so no mapper ever gets a number or an object to change the case of. */
+/** What serialize requires of a resource object's `type`: a non-empty string. */
 export function checkIsValidResourceType(type: unknown): type is string {
     return typeof type === 'string' && type.length > 0;
 }
 
 /**
- * A resource's `id`: a string, or a number as the library always accepted; absent (undefined or null) for a resource the client
- * creates. Never an object or an array, which would reach the application's database queries as an operator (`{"$ne": null}`).
+ * Whether `type` or `id` from input is a single value. An object or an array would reach the application's database queries as an
+ * operator (`{"$ne": null}`). Anything else passes, absent and wrongly typed values too: APIs send them, and they do no harm.
+ */
+export function checkIsScalar(value: unknown): boolean {
+    return value === null || (typeof value !== 'object' && typeof value !== 'function');
+}
+
+/**
+ * An `id` is a single value, or an instance whose class has its own toString, as database drivers use (ObjectId): JSON never gives
+ * one. A plain object of any realm, a Map or an array is refused, whatever `toString` field it carries.
  */
 export function checkIsValidResourceId(id: unknown): boolean {
-    return id === undefined || id === null || typeof id === 'string' || typeof id === 'number';
+    if (checkIsScalar(id)) {
+        return true;
+    }
+    if (typeof id !== 'object' || Array.isArray(id)) {
+        return false;
+    }
+    const prototype = Object.getPrototypeOf(id);
+    let root = prototype;
+    while (root && Object.getPrototypeOf(root)) {
+        root = Object.getPrototypeOf(root);
+    }
+    return prototype !== root && typeof prototype.toString === 'function' && prototype.toString !== root.toString;
 }
 
 /**
  * The key of a resource by its type and id, for every lookup and cache. The type's length goes first, so no pair reads as another
- * ("item" + "11" and "item1" + "1", or "blog" + "posts-1" and "blog-posts" + "1", used to). A number id and the same id as a string
- * share the key, as they always did; an absent id (undefined or null) gives a key no present id can give.
+ * ("item" + "11" and "item1" + "1", or "blog" + "posts-1" and "blog-posts" + "1", used to). A number and the same digits as a string
+ * share the key, as they always did; an absent type or id gives a key that no present one gives.
  */
 export function createResourceKey(type: unknown, id: unknown): string {
     const typeName = String(type);
-    const typePart = `${typeName.length}:${typeName}`;
-    return id === undefined || id === null ? typePart : `${typePart}:${String(id)}`;
+    const typePart = type === undefined || type === null ? `?${typeName}` : `${typeName.length}:${typeName}`;
+    return id === undefined || id === null ? `${typePart}?${id}` : `${typePart}:${String(id)}`;
+}
+
+/** The meta's content as a Map key, or the meta itself when it can not be serialized (a BigInt, a failing toJSON). Never logs it. */
+export function createMetaKey(meta: unknown): unknown {
+    try {
+        return JSON.stringify(meta) ?? meta;
+    } catch {
+        return meta;
+    }
 }
 
 /** An object for lookups by keys that come from input: no prototype, so no key resolves to an inherited member. */
@@ -152,14 +172,15 @@ export function createIncludeNamesTree(
 }
 
 /**
- * Parses a body. Invalid JSON throws an error of its own that quotes nothing from the body: the SyntaxError's message carries a
- * fragment of the input (a password, a token), and logging it or returning an empty result would hide that the body was broken.
+ * Parses a body. Invalid JSON gives an empty document and a warning that quotes nothing from the body: the SyntaxError's message
+ * carries a fragment of the input (a password, a token).
  */
 export function jsonParse(stringified: string): unknown {
     try {
         return JSON.parse(stringified);
     } catch {
-        throw new Error('Jsona can not deserialize, body is not valid JSON');
+        console.warn('Jsona: deserialize got a string that is not valid JSON, the result is undefined');
+        return {};
     }
 }
 
