@@ -2,18 +2,16 @@ import {
     IModelPropertiesMapper,
     IJsonPropertiesMapper,
     TAnyKeyValueObject,
-    TJsonaModel, TJsonaRelationships,
+    TJsonaModel,
     SwitchCaseModelMapperOptionsType,
     SwitchCaseJsonMapperOptionsType,
 } from './JsonaTypes.js';
 import {
-    ModelPropertiesMapper, 
+    ModelPropertiesMapper,
     JsonPropertiesMapper,
-    RELATIONSHIP_NAMES_PROP,
 } from './simplePropertyMappers.js';
 import {
     checkIsPrototypeSetterKey,
-    checkIsSafeKey,
     isPlainObject
 } from './utils.js';
 
@@ -26,7 +24,7 @@ export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IMod
     regex: RegExp;
 
     constructor(options?: SwitchCaseModelMapperOptionsType) {
-        super();
+        super(options);
 
         const {
             switchAttributes = true,
@@ -52,34 +50,18 @@ export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IMod
         return this.convertFromCamelCaseString(type);
     }
 
-    getAttributes(model: TJsonaModel) {
-        const camelCasedAttributes = super.getAttributes(model);
-
-        if (!this.switchAttributes || !camelCasedAttributes) {
-            return camelCasedAttributes;
-        }
-
-        return this.convertFromCamelCase(camelCasedAttributes);
+    protected toWireAttributeName(modelName: string): string {
+        return this.switchAttributes ? this.convertFromCamelCaseString(modelName) : modelName;
     }
 
-    getRelationships(model: TJsonaModel) {
-        const camelCasedRelationships = super.getRelationships(model);
+    protected toWireAttributeValue(value: unknown): unknown {
+        return this.switchAttributes ? this.convertFromCamelCase(value) : value;
+    }
 
-        if (!this.switchRelationships || !camelCasedRelationships) {
-            return camelCasedRelationships;
-        }
-
-        // Only the relationship names change case: the values are the related models themselves, which the serializer reads
-        // again (their relationshipNames, relationships and nested includes) through this same mapper.
-        const kebabCasedRelationships: TJsonaRelationships = {};
-        Object.keys(camelCasedRelationships).forEach((camelName) => {
-            const kebabName = this.convertFromCamelCaseString(camelName);
-            if (checkIsSafeKey(kebabName)) {
-                kebabCasedRelationships[kebabName] = camelCasedRelationships[camelName];
-            }
-        });
-
-        return kebabCasedRelationships;
+    // Only the relationship names change case: the values are the related models themselves, which the serializer reads again
+    // (their relationshipNames, relationships and nested includes) through this same mapper.
+    protected toWireRelationshipName(modelName: string): string {
+        return this.switchRelationships ? this.convertFromCamelCaseString(modelName) : modelName;
     }
 
     private convertFromCamelCase(stuff: unknown) {
@@ -127,7 +109,7 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
     protected camelCaseNames = new Map<string, string>();
 
     constructor(options?: SwitchCaseJsonMapperOptionsType) {
-        super();
+        super(options);
 
         const {
             camelizeAttributes = true,
@@ -155,24 +137,16 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
         return {type: camelizedType};
     }
 
-    setAttributes(model: TJsonaModel, attributes: TAnyKeyValueObject) {
-        if (!this.camelizeAttributes) {
-            return super.setAttributes(model, attributes);
-        }
+    protected toModelAttributeName(jsonName: string): string {
+        return this.camelizeAttributes ? this.convertToCamelCaseString(jsonName) : jsonName;
+    }
 
-        if (!isPlainObject(attributes)) {
-            // The filtered writer of the base mapper: whatever the conversion returns, "__proto__" is never assigned to the model.
-            return super.setAttributes(model, this.convertToCamelCase(attributes));
-        }
+    protected toModelAttributeValue(value: unknown): unknown {
+        return this.camelizeAttributes ? this.convertToCamelCase(value) : value;
+    }
 
-        // Converted straight onto the model, with the base mapper's filter: a resource built many times copies its fields only once
-        // each time. "__proto__" would replace the model's prototype; relationshipNames is the mapper's own list.
-        for (const name of Object.keys(attributes)) {
-            const camelName = this.convertToCamelCaseString(name);
-            if (!checkIsPrototypeSetterKey(camelName) && camelName !== RELATIONSHIP_NAMES_PROP) {
-                model[camelName] = this.convertToCamelCase(attributes[name]);
-            }
-        }
+    protected toModelRelationshipName(jsonName: string): string {
+        return this.camelizeRelationships ? this.convertToCamelCaseString(jsonName) : jsonName;
     }
 
     setMeta(model: TJsonaModel, meta: TAnyKeyValueObject) {
@@ -181,36 +155,6 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
         }
 
         model.meta = this.convertToCamelCase(meta);
-    }
-
-    setRelationships(model: TJsonaModel, relationships: TJsonaRelationships) {
-        // call super.setRelationships first, just for not to copy paste setRelationships logic
-        super.setRelationships(model, relationships);
-
-        if (!this.camelizeRelationships) {
-            return;
-        }
-
-        // then change the case of the relationships set just now; names listed in relationshipNames by anything else (an attribute
-        // of the same name, say) are left alone
-        const relationshipNames = model[RELATIONSHIP_NAMES_PROP];
-        // Avoid rescanning the entire list for every converted name on wide resources.
-        const positions = new Map<string, number>();
-        relationshipNames.forEach((name, index) => positions.set(name, index));
-        Object.keys(relationships).filter(checkIsSafeKey).forEach((kebabName) => {
-            const camelName = this.convertToCamelCaseString(kebabName);
-            // "relationship-names" stays as is: renamed, it would replace the list of relationship names
-            if (camelName === kebabName || checkIsPrototypeSetterKey(camelName) || camelName === RELATIONSHIP_NAMES_PROP) {
-                return;
-            }
-            model[camelName] = model[kebabName];
-            delete model[kebabName];
-            const nameIndex = positions.get(kebabName);
-            if (nameIndex !== undefined) {
-                relationshipNames[nameIndex] = camelName;
-                positions.set(camelName, Math.min(nameIndex, positions.get(camelName) ?? nameIndex));
-            }
-        });
     }
 
     private convertToCamelCase(stuff: unknown) {

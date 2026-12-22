@@ -165,9 +165,27 @@ describe('deserialize: type and id follow JSON:API', () => {
         describe(mapperName, () => {
             const deserialize = (body: unknown) => new Jsona({ jsonPropertiesMapper: createMapper() }).deserialize(body as never) as TJsonaModel;
 
-            // Attributes and relationships named type and id: tests/reservedFieldNames.test.ts
+            // More on fields kept aside: tests/nonStandardFields.test.ts
 
-            it('drops an attribute that would replace the list of relationship names', () => {
+            it('keeps the resource id and type when attributes carry id and type, and keeps the forged values aside', () => {
+                const model = deserialize({ data: { type: 'comment', id: '5', attributes: { type: 'admin', id: { $ne: null }, text: 'hi' } } });
+                expect(model).to.deep.equal({ type: 'comment', id: '5', text: 'hi', nonStandardAttributes: { type: 'admin', id: { $ne: null } } });
+            });
+
+            it('keeps relationships named id and type aside, out of the list of relationship names', () => {
+                const model = deserialize({
+                    data: {
+                        type: 'comment', id: '5',
+                        relationships: { id: { data: { type: 'comment', id: '999' } }, type: { data: { type: 'role', id: '1' } } },
+                    },
+                });
+                expect(model.id).to.equal('5');
+                expect(model.type).to.equal('comment');
+                expect(model.relationshipNames).to.deep.equal([]);
+                expect(Object.keys(model.nonStandardRelationships)).to.deep.equal(['id', 'type']);
+            });
+
+            it('keeps an attribute named like the list of relationship names aside', () => {
                 const name = mapperName === 'SwitchCaseJsonMapper' ? 'relationship-names' : 'relationshipNames';
                 const model = deserialize({
                     data: {
@@ -177,6 +195,7 @@ describe('deserialize: type and id follow JSON:API', () => {
                 });
                 expect(model.relationshipNames).to.deep.equal(['team']);
                 expect(model.email).to.equal('a@example.com');
+                expect(model.nonStandardAttributes).to.deep.equal({ [name]: ['email'] });
             });
 
             it('keeps the list of relationship names when a relationship would replace it', () => {
@@ -187,9 +206,8 @@ describe('deserialize: type and id follow JSON:API', () => {
                         relationships: { [name]: { data: { type: 'tag', id: '3' } }, team: { data: { type: 'team', id: '2' } } },
                     },
                 });
-                // the default mapper drops that relationship; the switch-case one keeps it under its kebab-case name
-                const expectedNames = mapperName === 'SwitchCaseJsonMapper' ? ['relationship-names', 'team'] : ['team'];
-                expect(model.relationshipNames).to.deep.equal(expectedNames);
+                expect(model.relationshipNames).to.deep.equal(['team']);
+                expect(model.nonStandardRelationships).to.deep.equal({ [name]: { type: 'tag', id: '3' } });
             });
 
             for (const [label, id] of [
@@ -235,6 +253,19 @@ describe('deserialize: type and id follow JSON:API', () => {
     }
 
     describe('denormalizeReduxObject', () => {
+        it('keeps the entity id and type when attributes carry id and type, and keeps a relationship named id aside', () => {
+            const model = new Jsona().denormalizeReduxObject({
+                reduxObject: {
+                    comment: { 5: { id: '5', attributes: { id: '999', type: 'admin', text: 'hi' }, relationships: { id: { data: { type: 'comment', id: '5' } } } } },
+                } as never,
+                entityType: 'comment',
+                entityIds: '5',
+            }) as TJsonaModel;
+
+            expect(model).to.deep.include({ type: 'comment', id: '5', text: 'hi', nonStandardAttributes: { id: '999', type: 'admin' }, relationshipNames: [] });
+            expect(model.nonStandardRelationships.id).to.equal(model);
+        });
+
         it('rejects an entity whose id is an object', () => {
             const reduxObject = { comment: { 5: { id: { $ne: null } } } } as never;
             expect(() => new Jsona().denormalizeReduxObject({ reduxObject, entityType: 'comment', entityIds: '5' })).to.throw(Error, /^Jsona can not denormalize/);

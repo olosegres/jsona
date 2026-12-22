@@ -160,7 +160,19 @@ export type TJsonaNormalizedIncludeNamesTree = {
     [relationName: string]: null | TJsonaNormalizedIncludeNamesTree
 };
 
+/** Relationships the model keeps aside, by their names in the body: related models, or null for `data: null`. */
+export type TJsonaNonStandardRelationships = {
+    [relationName: string]: TJsonaModel | Array<TJsonaModel> | null
+};
+
 export type TJsonaModel = {
+    /**
+     * Attributes whose model property name Jsona owns or another field already took, by their names in the body, values as sent.
+     * Present only when there is one. Raw input: never validated.
+     */
+    nonStandardAttributes?: TAnyKeyValueObject,
+    /** Relationships placed aside for the same reasons, by their names in the body. Present only when there is one. */
+    nonStandardRelationships?: TJsonaNonStandardRelationships,
     [propertyName: string]: any
 };
 
@@ -194,13 +206,31 @@ export type TReduxObjectRelation = {
     }
 }
 
-export type SwitchCaseModelMapperOptionsType = {
+/**
+ * Model property names for attributes and relationships, by their names in the body, one section each:
+ * `{ attributes: { type: 'kind' }, relationships: { type: 'kindModel' } }`. A remapped field goes onto the model under the new name,
+ * and serialize gives it back its own name. Names are used verbatim: the switch-case mappers convert neither side.
+ */
+export type TJsonaFieldsRemap = {
+    attributes?: { [jsonName: string]: string },
+    relationships?: { [jsonName: string]: string },
+};
+
+export type JsonPropertiesMapperOptionsType = {
+    fieldsRemap?: TJsonaFieldsRemap,
+};
+
+export type ModelPropertiesMapperOptionsType = {
+    fieldsRemap?: TJsonaFieldsRemap,
+};
+
+export type SwitchCaseModelMapperOptionsType = ModelPropertiesMapperOptionsType & {
     switchAttributes?: boolean,
     switchRelationships?: boolean,
     switchType?: boolean,
     switchChar?: string,
 };
-export type SwitchCaseJsonMapperOptionsType = {
+export type SwitchCaseJsonMapperOptionsType = JsonPropertiesMapperOptionsType & {
     camelizeAttributes?: boolean,
     camelizeRelationships?: boolean,
     camelizeType?: boolean,

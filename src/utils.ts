@@ -1,8 +1,9 @@
 import {
+    TJsonaFieldsRemap,
     TJsonaIncludeNamesChain,
     TJsonaModel,
     TJsonaNormalizedIncludeNamesTree,
-    TJsonApiData
+    TJsonApiData,
 } from './JsonaTypes.js';
 
 /**
@@ -32,61 +33,7 @@ export function getModelProperty(model: TJsonaModel, key: string): unknown {
     return typeof value === 'function' || value === Object.prototype[key] ? undefined : value;
 }
 
-/** JSON:API reserves these names for the resource itself: no attribute or relationship may be named `type` or `id`. */
-const reservedMemberNames = ['type', 'id'];
-
-/** Once per process (per loaded build, should an application load both), so a busy server does not log it for every body. */
-let isReservedNameWarningShown = false;
-
-/** The model's own `type` and `id` values; a lazy relationship getter reads as undefined and is not run. */
-function getModelIdentity(model: TJsonaModel): unknown[] {
-    return reservedMemberNames.map((name) => Object.getOwnPropertyDescriptor(model, name)?.value);
-}
-
 type TResourceMembers = Pick<TJsonApiData, 'attributes' | 'relationships'>;
-
-function checkHasReservedName(members: unknown): boolean {
-    return Boolean(members) && typeof members === 'object'
-        && (Object.prototype.hasOwnProperty.call(members, 'type') || Object.prototype.hasOwnProperty.call(members, 'id'));
-}
-
-/**
- * The model's identity for warnIfIdentityReplaced, or undefined when there is nothing to warn about: no attribute or relationship is
- * named `type` or `id`, as in almost every resource, or the warning was shown. Reading it for each resource slowed large bodies down.
- */
-export function getReplaceableIdentity(model: TJsonaModel, { attributes, relationships }: TResourceMembers): unknown[] | undefined {
-    const isReplaceable = !isReservedNameWarningShown && (checkHasReservedName(attributes) || checkHasReservedName(relationships));
-    return isReplaceable ? getModelIdentity(model) : undefined;
-}
-
-/**
- * Warns, once, when an attribute or relationship named `type` or `id` replaced the model's own. Judged by the model itself, so a
- * custom mapper that puts the value elsewhere gets no warning. Quotes nothing from the body, which may hold personal data.
- * @param identity getReplaceableIdentity of the model before its attributes and relationships were set
- */
-export function warnIfIdentityReplaced(
-    model: TJsonaModel,
-    identity: unknown[] | undefined,
-    { attributes, relationships }: TResourceMembers,
-): void {
-    if (!identity || isReservedNameWarningShown) {
-        return;
-    }
-    const currentIdentity = getModelIdentity(model);
-    const isIdentityReplaced = reservedMemberNames.some((name, index) =>
-        currentIdentity[index] !== identity[index]
-        && [attributes, relationships].some((members) => getOwnProperty(members, name) !== undefined)
-    );
-    if (!isIdentityReplaced) {
-        return;
-    }
-    isReservedNameWarningShown = true;
-    console.warn(
-        'Jsona: an attribute or relationship named "type" or "id" replaced the type or id of its model. JSON:API reserves these '
-        + 'names, so the payload breaks the specification. In jsona 2.0 the model will keep its own type and id, and the properties '
-        + 'mapper will get the clashing value instead. This warning is shown once.'
-    );
-}
 
 /** Whether the deserializer keeps the models of a resource, so that a link to it costs a lookup, not a new model. */
 export function checkHasMembersToBuild({ attributes, relationships }: TResourceMembers): boolean {
@@ -214,3 +161,73 @@ export const isPlainObject = (val: unknown): val is Object => {
     const prototype = Object.getPrototypeOf(val);
     return prototype === Object.prototype || prototype === null;
 };
+
+/** One section of a checked fieldsRemap: lookups without prototype, both ways. */
+export type TFieldsRemapSection = {
+    toModel: { [jsonName: string]: string },
+    toJson: { [modelName: string]: string },
+};
+
+/** A checked fieldsRemap, built once per mapper. */
+export type TNormalizedFieldsRemap = {
+    attributes: TFieldsRemapSection,
+    relationships: TFieldsRemapSection,
+    /** Model names of both sections: a plain field never takes one. */
+    targets: Set<string>,
+};
+
+const fieldsRemapSections = ['attributes', 'relationships'] as const;
+
+const createFieldsRemapError = (problem: string): Error => new Error(`Jsona: invalid fieldsRemap, ${problem}`);
+
+/**
+ * Checks a fieldsRemap and copies it into lookups without prototype. Throws, naming fieldsRemap, on anything serialize could not map
+ * back or the mapper would overwrite: a target that is not a non-empty string, `__proto__` on either side, a target among
+ * `reservedNames`, or two sources with one target.
+ */
+export function normalizeFieldsRemap(fieldsRemap: TJsonaFieldsRemap | undefined, reservedNames: readonly string[]): TNormalizedFieldsRemap | undefined {
+    if (fieldsRemap === undefined) {
+        return undefined;
+    }
+    if (!isPlainObject(fieldsRemap)) {
+        throw createFieldsRemapError('it must be a plain object with the sections "attributes" and "relationships"');
+    }
+    const unknownSections = Object.keys(fieldsRemap).filter((key) => (fieldsRemapSections as readonly string[]).indexOf(key) === -1);
+    if (unknownSections.length) {
+        throw createFieldsRemapError(`unknown section "${unknownSections[0]}", only "attributes" and "relationships" are read`);
+    }
+
+    const targets = new Set<string>();
+    const createSection = (sectionName: typeof fieldsRemapSections[number]): TFieldsRemapSection => {
+        const section = { toModel: createLookupObject<string>(), toJson: createLookupObject<string>() };
+        const names = fieldsRemap[sectionName];
+        if (names === undefined) {
+            return section;
+        }
+        // a plain object: `{ __proto__: { type: 'kind' } }` written as a literal sets the prototype, Object.keys would not see it
+        if (!isPlainObject(names)) {
+            throw createFieldsRemapError(`"${sectionName}" must be a plain object of field names`);
+        }
+        for (const jsonName of Object.keys(names)) {
+            const modelName: unknown = names[jsonName];
+            if (checkIsPrototypeSetterKey(jsonName)) {
+                throw createFieldsRemapError(`${sectionName} "__proto__" can not be remapped`);
+            }
+            if (typeof modelName !== 'string' || !modelName) {
+                throw createFieldsRemapError(`the new name of ${sectionName} "${jsonName}" must be a non-empty string`);
+            }
+            if (checkIsPrototypeSetterKey(modelName) || reservedNames.indexOf(modelName) !== -1) {
+                throw createFieldsRemapError(`${sectionName} "${jsonName}" can not be named "${modelName}", Jsona uses that name itself`);
+            }
+            if (targets.has(modelName)) {
+                throw createFieldsRemapError(`two fields are named "${modelName}", serialize could not tell them apart`);
+            }
+            targets.add(modelName);
+            section.toModel[jsonName] = modelName;
+            section.toJson[modelName] = jsonName;
+        }
+        return section;
+    };
+
+    return { attributes: createSection('attributes'), relationships: createSection('relationships'), targets };
+}

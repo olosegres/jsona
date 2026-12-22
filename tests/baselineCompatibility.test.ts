@@ -1,7 +1,8 @@
 /**
- * A patch or minor release must not change what an application gets: every input of the corpus goes through the published 1.14.0
+ * Every difference from what 1.14.0 gave an application is listed: every input of the corpus goes through the published 1.14.0
  * (`jsona-baseline` in devDependencies) and through both builds of this checkout. Any difference fails, unless `intendedChanges`
- * lists it with the reason and the exact new outcome. Attacks as such: untrustedInput.test.ts, prototypePollution.test.ts.
+ * lists it with the reason and the exact new outcome (2.0's own changes included). Attacks as such: untrustedInput.test.ts,
+ * prototypePollution.test.ts.
  */
 import { after, before, describe, it } from 'node:test';
 import { expect } from 'chai';

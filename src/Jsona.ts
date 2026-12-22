@@ -9,7 +9,8 @@ import {
     TJsonApiBody,
     TReduxObject,
     IDeserializeCacheConstructor,
-    TDeserializeOptions
+    TDeserializeOptions,
+    TJsonaFieldsRemap,
 } from './JsonaTypes.js';
 
 import {checkIsRecord, checkIsScalar, checkIsValidResourceId, jsonParse} from './utils.js';
@@ -26,8 +27,8 @@ import { DeserializeCache } from './cache.js';
 
 class Jsona {
 
-    public modelPropertiesMapper: IModelPropertiesMapper = new ModelPropertiesMapper();
-    public jsonPropertiesMapper: IJsonPropertiesMapper = new JsonPropertiesMapper();
+    public modelPropertiesMapper: IModelPropertiesMapper;
+    public jsonPropertiesMapper: IJsonPropertiesMapper;
     public DeserializeCache: IDeserializeCacheConstructor = DeserializeCache;
     public ModelsSerializer: IModelsSerializerConstructor = ModelsSerializer;
     public JsonDeserializer: IJsonDeserializerConstructor = JsonDeserializer;
@@ -38,13 +39,21 @@ class Jsona {
         DeserializeCache?: IDeserializeCacheConstructor,
         ModelsSerializer?: IModelsSerializerConstructor,
         JsonDeserializer?: IJsonDeserializerConstructor,
+        /**
+         * New model property names for attributes and relationships, by their names in the body: configures the built-in mappers this
+         * instance creates. With a mapper of your own, pass it to that mapper's constructor instead.
+         */
+        fieldsRemap?: TJsonaFieldsRemap,
     }) {
-        if (params && params.modelPropertiesMapper) {
-            this.modelPropertiesMapper = params.modelPropertiesMapper;
+        const fieldsRemap = params?.fieldsRemap;
+
+        if (fieldsRemap !== undefined && (params.modelPropertiesMapper || params.jsonPropertiesMapper)) {
+            throw new Error('Jsona: fieldsRemap configures only the built-in mappers, pass fieldsRemap to your mappers\' constructors');
         }
-        if (params && params.jsonPropertiesMapper) {
-            this.jsonPropertiesMapper = params.jsonPropertiesMapper;
-        }
+
+        this.modelPropertiesMapper = params?.modelPropertiesMapper || new ModelPropertiesMapper({ fieldsRemap });
+        this.jsonPropertiesMapper = params?.jsonPropertiesMapper || new JsonPropertiesMapper({ fieldsRemap });
+
         if (params && params.DeserializeCache) {
             this.DeserializeCache = params.DeserializeCache;
         }

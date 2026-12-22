@@ -36,7 +36,10 @@ const addRedux = (name: string, createReduxObject: () => unknown, options: objec
                 reduxObject: createReduxObject() as never, entityType: 'post', returnBuilderInRelations, ...options,
             });
             // a lazy relation is resolved, and may fail, only when it is read
-            for (const model of [models].flat()) for (const key of Object.keys(model ?? {})) void model[key];
+            for (const model of [models].flat()) {
+                for (const key of Object.keys(model ?? {})) void model[key];
+                for (const key of Object.keys(model?.nonStandardRelationships ?? {})) void model.nonStandardRelationships[key];
+            }
             return models;
         });
     }
@@ -176,6 +179,33 @@ addBody('non-relationships named type and id', () => ({ data: post({ relationshi
 addBody('an attribute named relationshipNames', () => ({ data: post({ attributes: { relationshipNames: ['parent', 'child'], n: 1 } }) }));
 addBody('an attribute named relationship-names', () => ({ data: post({ attributes: { 'relationship-names': ['parent', 'child'], n: 1 } }) }));
 addBody('a relationship named relationshipNames', () => ({ data: post({ relationships: { relationshipNames: { data: null } } }) }));
+addBody('an attribute and a relationship of one name', () => ({
+    data: post({ attributes: { author: 'text' }, relationships: { author: { data: { type: 'user', id: '2' } } } }), included: [user()],
+}));
+addBody('attributes named meta, links and resourceIdObjMeta', () => ({
+    data: post({
+        attributes: { meta: 'attribute', links: 'attribute' }, meta: { m: 1 }, links: { self: '/posts/1' },
+        relationships: { author: { data: { type: 'user', id: '2', meta: { n: 1 } } } },
+    }),
+    included: [user({ attributes: { resourceIdObjMeta: 'attribute' } })],
+}));
+addBody('two attribute names that convert to one', () => ({ data: post({ attributes: { 'foo-bar': 1, fooBar: 2 } }) }));
+
+/** fieldsRemap is new in 2.0: 1.14.0 ignores the option. */
+const addRemappedBody = (name: string, fieldsRemap: object, createBody: () => unknown) => {
+    add(name, ({ Jsona }) => new Jsona({ fieldsRemap } as never).deserialize(createBody() as never));
+    add(`${name} (switch case)`, ({ Jsona, SwitchCaseJsonMapper }) =>
+        new Jsona({ jsonPropertiesMapper: new SwitchCaseJsonMapper({ fieldsRemap } as never) }).deserialize(createBody() as never));
+};
+addRemappedBody('fieldsRemap of attributes and relationships named type', { attributes: { type: 'kind' }, relationships: { type: 'kindModel' } }, () => ({
+    data: post({ attributes: { type: 'line', id: 'own' }, relationships: { type: { data: { type: 'user', id: '2' } } } }), included: [user()],
+}));
+addRemappedBody('fieldsRemap to the name of a plain attribute', { attributes: { type: 'title' } }, () => ({
+    data: post({ attributes: { title: 'plain', type: 'remapped' } }),
+}));
+addRemappedBody('fieldsRemap of a relationship to the name of an attribute', { relationships: { type: 'kindModel' } }, () => ({
+    data: post({ attributes: { kindModel: 'attribute' }, relationships: { type: { data: { type: 'user', id: '2' } } } }), included: [user()],
+}));
 
 // --- many links with their own meta ---
 
@@ -342,6 +372,10 @@ addStuff('an ordinary model with includes', () => stuff({
     author: { ...author(), town: { type: 'town', id: '7' }, relationshipNames: ['town'] }, tags: [{ type: 'tag', id: '1' }, { type: 'tag', id: '2' }],
     cover: null, relationshipNames: ['author', 'tags', 'cover'],
 }), ['author.town', 'tags', 'missing']);
+addStuff('a model with meta, links and resourceIdObjMeta', () => stuff({ meta: { m: 1 }, links: { self: '/posts/1' }, resourceIdObjMeta: { n: 1 } }));
+addStuff('a model with fields kept aside', () => stuff({
+    nonStandardAttributes: { type: 'line', title: 'aside' }, nonStandardRelationships: { type: author() }, author: author(), relationshipNames: ['author'],
+}), ['type']);
 addStuff('a collection sharing an included model', () => [stuff({ author: author(), relationshipNames: ['author'] }), stuff({ id: '2', author: author(), relationshipNames: ['author'] })], ['author']);
 for (const [label, identity] of [['without type', {}], ['with type null', { type: null }], ['with type ""', { type: '' }], ['with a numeric type', { type: 7 }]] as const) {
     const related = (id: string) => ({ ...identity, id });

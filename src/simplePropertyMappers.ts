@@ -1,15 +1,61 @@
 import {
     IModelPropertiesMapper,
     IJsonPropertiesMapper,
+    JsonPropertiesMapperOptionsType,
+    ModelPropertiesMapperOptionsType,
     TAnyKeyValueObject,
     TJsonaModel,
     TJsonaRelationships, TJsonaRelationshipBuild, TJsonApiLinks, TResourceIdObj
 } from './JsonaTypes.js';
-import { checkIsPrototypeSetterKey, checkIsSafeKey, getModelProperty } from './utils.js';
+import {
+    TNormalizedFieldsRemap,
+    checkIsPrototypeSetterKey,
+    checkIsRecord,
+    checkIsSafeKey,
+    getModelProperty,
+    isPlainObject,
+    normalizeFieldsRemap,
+} from './utils.js';
 
 export const RELATIONSHIP_NAMES_PROP = 'relationshipNames';
+/** Where a model keeps the attributes that may not be its own properties, by their names in the body. */
+export const NON_STANDARD_ATTRIBUTES_PROP = 'nonStandardAttributes';
+/** Where a model keeps the relationships that may not be its own properties, by their names in the body. */
+export const NON_STANDARD_RELATIONSHIPS_PROP = 'nonStandardRelationships';
+
+/**
+ * Model property names that the built-in mappers write themselves. An attribute or relationship with such a model name goes to
+ * nonStandardAttributes / nonStandardRelationships, and none of them is serialized as an attribute.
+ */
+const RESERVED_MODEL_PROPS: readonly string[] = [
+    'type', 'id', RELATIONSHIP_NAMES_PROP, NON_STANDARD_ATTRIBUTES_PROP, NON_STANDARD_RELATIONSHIPS_PROP, 'meta', 'links', 'resourceIdObjMeta',
+];
+const reservedModelProps = new Set(RESERVED_MODEL_PROPS);
+
+/** Copies the entries of a non-standard container that `members` does not have yet: a field of the model itself wins. */
+const addNonStandardMembers = (members: TAnyKeyValueObject, container: unknown): void => {
+    if (!checkIsRecord(container)) {
+        return;
+    }
+    for (const name of Object.keys(container)) {
+        if (!checkIsSafeKey(name) || Object.prototype.hasOwnProperty.call(members, name)) {
+            continue;
+        }
+        // read once: a lazy relationship is built here
+        const value = container[name];
+        if (value !== undefined) {
+            members[name] = value;
+        }
+    }
+};
 
 export class ModelPropertiesMapper implements IModelPropertiesMapper {
+
+    protected fieldsRemap?: TNormalizedFieldsRemap;
+
+    constructor(options?: ModelPropertiesMapperOptionsType) {
+        this.fieldsRemap = normalizeFieldsRemap(options?.fieldsRemap, RESERVED_MODEL_PROPS);
+    }
 
     getId(model: TJsonaModel) {
         return model.id;
@@ -19,12 +65,27 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
         return model.type;
     }
 
+    /** The JSON name of an attribute that fieldsRemap does not name. */
+    protected toWireAttributeName(modelName: string): string {
+        return modelName;
+    }
+
+    /** The JSON value of an attribute of the model itself, remapped or not; never of a nonStandardAttributes entry. */
+    protected toWireAttributeValue(value: unknown): unknown {
+        return value;
+    }
+
+    /** The JSON name of a relationship that fieldsRemap does not name. */
+    protected toWireRelationshipName(modelName: string): string {
+        return modelName;
+    }
+
     getAttributes(model: TJsonaModel) {
-        let exceptProps = ['id', 'type', RELATIONSHIP_NAMES_PROP];
+        let relationshipNames: unknown[] = [];
 
         if (Array.isArray(model[RELATIONSHIP_NAMES_PROP])) {
 
-            exceptProps.push(...model[RELATIONSHIP_NAMES_PROP]);
+            relationshipNames = model[RELATIONSHIP_NAMES_PROP];
 
         } else if (model[RELATIONSHIP_NAMES_PROP]) {
             // its value is never logged: it may be anything, personal data included
@@ -34,42 +95,62 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
             );
         }
 
+        const remappedNames = this.fieldsRemap?.attributes.toJson;
         const attributes = {};
         Object.keys(model).forEach((attrName) => {
-            if (exceptProps.indexOf(attrName) === -1 && !checkIsPrototypeSetterKey(attrName)) {
-                attributes[attrName] = model[attrName];
+            if (reservedModelProps.has(attrName) || checkIsPrototypeSetterKey(attrName) || relationshipNames.indexOf(attrName) !== -1) {
+                return;
+            }
+            const jsonName = remappedNames?.[attrName] ?? this.toWireAttributeName(attrName);
+            if (!checkIsPrototypeSetterKey(jsonName)) {
+                attributes[jsonName] = this.toWireAttributeValue(model[attrName]);
             }
         });
+
+        addNonStandardMembers(attributes, getModelProperty(model, NON_STANDARD_ATTRIBUTES_PROP));
 
         return attributes;
     }
 
     getRelationships(model: TJsonaModel) {
-        const relationshipNames = model[RELATIONSHIP_NAMES_PROP];
+        const storedNames = model[RELATIONSHIP_NAMES_PROP];
+        let relationshipNames: unknown[] = [];
 
-        if (!relationshipNames || Array.isArray(relationshipNames) && !relationshipNames.length) {
-            return;
-        } else if (relationshipNames && !Array.isArray(relationshipNames)) {
+        if (Array.isArray(storedNames)) {
+            relationshipNames = storedNames;
+        } else if (storedNames) {
             console.warn(
                 `Can't getRelationships correctly,
                 '${RELATIONSHIP_NAMES_PROP}' property of ${model.type}-${model.id} model
                 isn't array of relationship names`
             );
-            return;
         }
 
         // Names from the model, which may come from input: strings only, never "__proto__", and read from the model itself or its
         // class (own lazy getters, explicit nulls, class accessors), never from Object.prototype.
+        const remappedNames = this.fieldsRemap?.relationships.toJson;
         const relationships: TJsonaRelationships = {};
         relationshipNames.forEach((relationName) => {
             if (!checkIsSafeKey(relationName)) {
                 return;
             }
             const relation = getModelProperty(model, relationName);
-            if (relation !== undefined) {
-                relationships[relationName] = relation;
+            if (relation === undefined) {
+                return;
+            }
+            const jsonName = remappedNames?.[relationName] ?? this.toWireRelationshipName(relationName);
+            if (checkIsSafeKey(jsonName)) {
+                relationships[jsonName] = relation as TJsonaRelationships[string];
             }
         });
+
+        addNonStandardMembers(relationships, getModelProperty(model, NON_STANDARD_RELATIONSHIPS_PROP));
+
+        // as before: a model without relationship names has no relationships
+        if (!relationshipNames.length && !Object.keys(relationships).length) {
+            return;
+        }
+
         return relationships;
     }
 }
@@ -97,7 +178,27 @@ export function defineRelationGetter(
     );
 }
 
+/** Sets a relationship on a model or a container: a function becomes a lazy getter. */
+const setRelation = (target: TJsonaModel, name: string, relation: TJsonaRelationships[string]): void => {
+    if (typeof relation === 'function') {
+        defineRelationGetter(target, name, relation);
+    } else {
+        target[name] = relation;
+    }
+};
+
 export class JsonPropertiesMapper implements IJsonPropertiesMapper {
+
+    protected fieldsRemap?: TNormalizedFieldsRemap;
+    /**
+     * The model names each model's attributes took. A relationship never replaces one. Not "any own property": a custom createModel
+     * may return an instance with initialised fields.
+     */
+    protected attributeNamesByModel = new WeakMap<TJsonaModel, Set<string>>();
+
+    constructor(options?: JsonPropertiesMapperOptionsType) {
+        this.fieldsRemap = normalizeFieldsRemap(options?.fieldsRemap, RESERVED_MODEL_PROPS);
+    }
 
     createModel(type: string): TJsonaModel {
         return {type};
@@ -107,14 +208,71 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
         model.id = id;
     }
 
+    /** The model name of an attribute that fieldsRemap does not name. */
+    protected toModelAttributeName(jsonName: string): string {
+        return jsonName;
+    }
+
+    /** The model value of an attribute that goes onto the model, remapped or not; values kept aside stay as sent. */
+    protected toModelAttributeValue(value: unknown): unknown {
+        return value;
+    }
+
+    /** The model name of a relationship that fieldsRemap does not name. */
+    protected toModelRelationshipName(jsonName: string): string {
+        return jsonName;
+    }
+
+    /** Whether a plain (not remapped) field may not take this model name: Jsona's own names and remap targets are never free. */
+    protected checkIsModelNameReserved(modelName: string): boolean {
+        return reservedModelProps.has(modelName) || Boolean(this.fieldsRemap?.targets.has(modelName));
+    }
+
+    /** The model's container for fields kept aside, created on first use. */
+    protected getNonStandardContainer(model: TJsonaModel, containerName: string): TAnyKeyValueObject {
+        const container = Object.prototype.hasOwnProperty.call(model, containerName) ? model[containerName] : undefined;
+        if (isPlainObject(container)) {
+            return container;
+        }
+        return model[containerName] = {};
+    }
+
     setAttributes(model: TJsonaModel, attributes: TAnyKeyValueObject) {
-        // "__proto__" from parsed JSON is an own key here; assigned to the model it would replace the model's prototype.
-        // relationshipNames is this mapper's own field: from input it would decide which attributes serialize drops.
-        Object.keys(attributes).forEach((propName) => {
-            if (!checkIsPrototypeSetterKey(propName) && propName !== RELATIONSHIP_NAMES_PROP) {
-                model[propName] = attributes[propName];
+        const remappedNames = this.fieldsRemap?.attributes.toModel;
+        const jsonNames = Object.keys(attributes);
+        const takenNames = this.attributeNamesByModel.get(model) ?? new Set<string>();
+
+        // remapped attributes first: their model names are theirs, whatever the order of the body
+        if (remappedNames) {
+            for (const jsonName of jsonNames) {
+                const modelName = remappedNames[jsonName];
+                if (modelName !== undefined) {
+                    model[modelName] = this.toModelAttributeValue(attributes[jsonName]);
+                    takenNames.add(modelName);
+                }
             }
-        });
+        }
+
+        let nonStandardAttributes: TAnyKeyValueObject | undefined;
+        for (const jsonName of jsonNames) {
+            // "__proto__" from parsed JSON is an own key here; assigned to the model it would replace the model's prototype.
+            if (checkIsPrototypeSetterKey(jsonName) || remappedNames?.[jsonName] !== undefined) {
+                continue;
+            }
+            const modelName = this.toModelAttributeName(jsonName);
+            if (checkIsPrototypeSetterKey(modelName)) {
+                continue;
+            }
+            if (this.checkIsModelNameReserved(modelName) || takenNames.has(modelName)) {
+                nonStandardAttributes ??= this.getNonStandardContainer(model, NON_STANDARD_ATTRIBUTES_PROP);
+                nonStandardAttributes[jsonName] = attributes[jsonName];
+            } else {
+                model[modelName] = this.toModelAttributeValue(attributes[jsonName]);
+                takenNames.add(modelName);
+            }
+        }
+
+        this.attributeNamesByModel.set(model, takenNames);
     }
 
     setMeta(model: TJsonaModel, meta: TAnyKeyValueObject) {
@@ -130,15 +288,39 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
     }
 
     setRelationships(model: TJsonaModel, relationships: TJsonaRelationships) {
-        const newNames = Object.keys(relationships).filter((name) => checkIsSafeKey(name) && name !== RELATIONSHIP_NAMES_PROP);
+        const remappedNames = this.fieldsRemap?.relationships.toModel;
+        const attributeNames = this.attributeNamesByModel.get(model);
+        const jsonNames = Object.keys(relationships);
+        // a relationship set by an earlier call may be replaced, as before; one of this call may not
+        const newNames = new Set<string>();
 
-        newNames.forEach((propName) => {
-            if (typeof relationships[propName] === 'function') {
-                defineRelationGetter(model, propName, <TJsonaRelationshipBuild> relationships[propName]);
-            } else {
-                model[propName] = relationships[propName];
+        if (remappedNames) {
+            for (const jsonName of jsonNames) {
+                const modelName = remappedNames[jsonName];
+                if (modelName !== undefined) {
+                    setRelation(model, modelName, relationships[jsonName]);
+                    newNames.add(modelName);
+                }
             }
-        });
+        }
+
+        let nonStandardRelationships: TAnyKeyValueObject | undefined;
+        for (const jsonName of jsonNames) {
+            if (!checkIsSafeKey(jsonName) || remappedNames?.[jsonName] !== undefined) {
+                continue;
+            }
+            const modelName = this.toModelRelationshipName(jsonName);
+            if (checkIsPrototypeSetterKey(modelName)) {
+                continue;
+            }
+            if (this.checkIsModelNameReserved(modelName) || attributeNames?.has(modelName) || newNames.has(modelName)) {
+                nonStandardRelationships ??= this.getNonStandardContainer(model, NON_STANDARD_RELATIONSHIPS_PROP);
+                setRelation(nonStandardRelationships, jsonName, relationships[jsonName]);
+            } else {
+                setRelation(model, modelName, relationships[jsonName]);
+                newNames.add(modelName);
+            }
+        }
 
         const storedNames = model[RELATIONSHIP_NAMES_PROP];
         const currentNames = Array.isArray(storedNames) ? storedNames.filter(checkIsSafeKey) : [];
@@ -146,15 +328,21 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
         if (currentNames.length) {
             model[RELATIONSHIP_NAMES_PROP] = [...currentNames, ...newNames].filter((value, i, self) => self.indexOf(value) === i);
         } else {
-            model[RELATIONSHIP_NAMES_PROP] = newNames;
+            model[RELATIONSHIP_NAMES_PROP] = [...newNames];
         }
     }
 
+    /**
+     * Gets the relationship's name as in the body, also for a remapped relationship or one in nonStandardRelationships.
+     * Inherit your IJsonPropertiesMapper and overload this method, if you want to handle relationship links.
+     */
     setRelationshipLinks(parentModel: TJsonaModel, relationName: string, links: TJsonApiLinks) {
-        // inherit your IJsonPropertiesMapper and overload this method, if you want to handle relationship links
     }
 
+    /**
+     * Gets the relationship's name as in the body, also for a remapped relationship or one in nonStandardRelationships.
+     * Inherit your IJsonPropertiesMapper and overload this method, if you want to handle relationship meta.
+     */
     setRelationshipMeta(parentModel: TJsonaModel, relationName: string, links: TAnyKeyValueObject) {
-        // inherit your IJsonPropertiesMapper and overload this method, if you want to handle relationship meta
     }
 }

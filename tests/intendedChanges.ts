@@ -53,13 +53,6 @@ intend('names from input never read functions a model inherits; 1.14.0 sent them
 intend('a link never resolves to a member an index inherits; 1.14.0 built a model of Object.prototype.toString', {
     'a JsonDeserializer subclass that hides an included record whose type and id join to toString': withAuthor({ type: 'to', id: 'String' }),
 });
-intend('input must not replace the list of relationship names, which decides what serialize sends (README)', {
-    ...withSwitchCase({
-        'an attribute named relationshipNames': { type: 'post', id: '1', n: 1 },
-        'a relationship named relationshipNames': { ...post, relationshipNames: [] },
-    }),
-    'an attribute named relationship-names (switch case)': { type: 'post', id: '1', n: 1 },
-});
 intend('one model per resource and linkage meta, or small bodies cost exponential time (README)', {
     'two links to one resource with id 0: the same model object': true,
     'two links to one resource with id "": the same model object': true,
@@ -124,4 +117,47 @@ intend('an included model gets the same conversion as primary data: its relation
         data: { type: 'post', id: '1', attributes: { title: 'a', fooBar: 1 }, relationships: { author: { data: { type: 'user', id: '2' } } } },
         included: [{ type: 'user', id: '2', attributes: { name: 'b', fooBar: 1 } }],
     },
+});
+
+// --- 2.0 (README "Upgrading from 1.x") ---
+
+const standardIdentity = '2.0: the model keeps its own type and id; clashing fields go to nonStandard*';
+const user = { type: 'user', id: '2', name: 'b' };
+intend(standardIdentity, {
+    ...withSwitchCase({
+        'attributes named type and id': [
+            { type: 'post', id: '1', nonStandardAttributes: { type: 'line', id: 'own' } },
+            { ...post, id: '2', relationshipNames: ['note'], note: { type: 'note', id: '9', text: 'x', nonStandardAttributes: { type: 'json' } } },
+        ],
+        'relationships named type and id': {
+            type: 'post', id: '1', nonStandardAttributes: { type: 'line' }, nonStandardRelationships: { type: user, id: null }, relationshipNames: [],
+        },
+        'an attribute named relationshipNames': { type: 'post', id: '1', n: 1, nonStandardAttributes: { relationshipNames: ['parent', 'child'] } },
+        'a relationship named relationshipNames': { ...post, nonStandardRelationships: { relationshipNames: null }, relationshipNames: [] },
+        'an attribute and a relationship of one name': { type: 'post', id: '1', author: 'text', nonStandardRelationships: { author: user }, relationshipNames: [] },
+        'attributes named meta, links and resourceIdObjMeta': {
+            type: 'post', id: '1', meta: { m: 1 }, links: { self: '/posts/1' }, nonStandardAttributes: { meta: 'attribute', links: 'attribute' },
+            author: { type: 'user', id: '2', resourceIdObjMeta: { n: 1 }, nonStandardAttributes: { resourceIdObjMeta: 'attribute' } }, relationshipNames: ['author'],
+        },
+        'fieldsRemap of attributes and relationships named type': {
+            type: 'post', id: '1', kind: 'line', nonStandardAttributes: { id: 'own' }, kindModel: user, relationshipNames: ['kindModel'],
+        },
+        'fieldsRemap to the name of a plain attribute': { type: 'post', id: '1', title: 'remapped', nonStandardAttributes: { title: 'plain' } },
+        'fieldsRemap of a relationship to the name of an attribute': {
+            type: 'post', id: '1', nonStandardAttributes: { kindModel: 'attribute' }, kindModel: user, relationshipNames: ['kindModel'],
+        },
+        'a model with meta, links and resourceIdObjMeta': { data: { type: 'post', id: '1', attributes: { title: 'a' } } },
+        'a model with fields kept aside': {
+            data: {
+                type: 'post', id: '1', attributes: { title: 'a', type: 'line' },
+                relationships: { author: { data: { type: 'user', id: '2' } }, type: { data: { type: 'user', id: '2' } } },
+            },
+            included: [{ type: 'user', id: '2', attributes: { name: 'b' } }],
+        },
+    }),
+    'an attribute named relationship-names (switch case)': { type: 'post', id: '1', n: 1, nonStandardAttributes: { 'relationship-names': ['parent', 'child'] } },
+    'two attribute names that convert to one (switch case)': { type: 'post', id: '1', fooBar: 1, nonStandardAttributes: { fooBar: 2 } },
+    ...Object.fromEntries(['', ' (lazy)'].map((suffix) => [`Redux: attributes and relationships named type and id${suffix}`, [{
+        type: 'post', id: '1', nonStandardAttributes: { type: 'line', id: 'own' }, nonStandardRelationships: { type: { type: 'user', id: '2' } }, relationshipNames: [],
+    }]])),
 });

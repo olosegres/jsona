@@ -19,9 +19,7 @@ import {
     createMetaKey,
     createResourceKey,
     getOwnProperty,
-    getReplaceableIdentity,
     isPlainObject,
-    warnIfIdentityReplaced,
 } from '../utils.js';
 
 /**
@@ -271,14 +269,12 @@ export class JsonDeserializer implements IJsonaDeserializer {
         const model = this.createModel(data, resourceIdObj);
 
         if (model) {
-            const identity = this.setMembers(model, data, resourceIdObj);
+            this.setMembers(model, data, resourceIdObj);
             const relationships: null | TJsonaRelationships = this.buildRelationsByData(data, model);
 
             if (relationships) {
                 this.pm.setRelationships(model, relationships);
             }
-
-            warnIfIdentityReplaced(model, identity, data);
         }
 
         return resourceIdObj ? this.addLinkedModel(resourceIdObj, data, model) : model;
@@ -340,10 +336,9 @@ export class JsonDeserializer implements IJsonaDeserializer {
         return model;
     }
 
-    /** Sets everything but relationships. Returns getReplaceableIdentity as it was before the attributes. */
-    protected setMembers(model: TJsonaModel, data: TJsonApiData, resourceIdObj?: TResourceIdObj): unknown[] | undefined {
+    /** Sets everything but relationships. */
+    protected setMembers(model: TJsonaModel, data: TJsonApiData, resourceIdObj?: TResourceIdObj): void {
         this.pm.setId(model, data.id);
-        const identity = getReplaceableIdentity(model, data);
 
         if (data.attributes) {
             this.pm.setAttributes(model, data.attributes);
@@ -360,8 +355,6 @@ export class JsonDeserializer implements IJsonaDeserializer {
         if (resourceIdObj?.meta) {
             this.pm.setResourceIdObjMeta(model, resourceIdObj.meta);
         }
-
-        return identity;
     }
 
     protected getMetaKey = (meta: unknown): unknown => {

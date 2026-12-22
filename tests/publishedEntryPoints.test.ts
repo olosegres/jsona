@@ -2,8 +2,9 @@
  * The published package as applications load it. It ships two separately compiled builds (ESM `import`, CommonJS
  * `require`), so an application can hand Jsona from one build a mapper created by the other: repeated-model work must still
  * count that mapper's case conversion (same-build accounting: tests/untrustedInput.test.ts › "repeated mapping and model
- * identity"). And everything an application needs to customize Jsona (the types, defineRelationGetter) must be importable
- * from the root and, as before 1.13.0, from `jsona/lib/*`, in TypeScript under each module resolution and in Node.
+ * identity"). And everything an application needs to customize Jsona (the types, defineRelationGetter, the model property
+ * names) must be importable from the root and, as before 1.13.0, from `jsona/lib/*`, in TypeScript under each module resolution
+ * and in Node.
  */
 import { after, before, describe, it } from 'node:test';
 import { expect } from 'chai';
@@ -70,10 +71,14 @@ describe('deserialize with a mapper from the other published build', () => {
 const RUNTIME_IMPORTS = [
     ['jsona', 'defineRelationGetter'],
     ['jsona', 'RELATIONSHIP_NAMES_PROP'],
+    ['jsona', 'NON_STANDARD_ATTRIBUTES_PROP'],
+    ['jsona', 'NON_STANDARD_RELATIONSHIPS_PROP'],
     ['jsona', 'ReduxObjectDenormalizer'],
     ['jsona', 'DeserializeCache'],
     ['jsona/lib/simplePropertyMappers', 'defineRelationGetter'],
     ['jsona/lib/simplePropertyMappers', 'RELATIONSHIP_NAMES_PROP'],
+    ['jsona/lib/simplePropertyMappers', 'NON_STANDARD_ATTRIBUTES_PROP'],
+    ['jsona/lib/simplePropertyMappers.js', 'NON_STANDARD_RELATIONSHIPS_PROP'],
     ['jsona/lib/switchCasePropertyMappers', 'SwitchCaseJsonMapper'],
     ['jsona/lib/builders/ReduxObjectDenormalizer', 'default'],
     ['jsona/lib/builders/ReduxObjectDenormalizer.js', 'default'],
@@ -84,8 +89,11 @@ const RUNTIME_IMPORTS = [
 /** A consumer written as the README's "Customize" section asks: its own mapper typed with the public interfaces. */
 const createConsumerSource = (specifiers: { root: string, types: string, mappers: string }) => `
 import { Jsona, JsonPropertiesMapper } from '${specifiers.root}';
-import type { IJsonPropertiesMapper, IModelPropertiesMapper, IDeserializeCache, TJsonApiBody, TJsonaModel, TJsonaRelationshipBuild, TJsonaRelationships } from '${specifiers.types}';
-import { defineRelationGetter, RELATIONSHIP_NAMES_PROP } from '${specifiers.mappers}';
+import type {
+    IJsonPropertiesMapper, IModelPropertiesMapper, IDeserializeCache, TJsonApiBody, TJsonaModel, TJsonaRelationshipBuild, TJsonaRelationships,
+    TJsonaFieldsRemap, TJsonaNonStandardRelationships, JsonPropertiesMapperOptionsType, ModelPropertiesMapperOptionsType,
+} from '${specifiers.types}';
+import { defineRelationGetter, RELATIONSHIP_NAMES_PROP, NON_STANDARD_ATTRIBUTES_PROP, NON_STANDARD_RELATIONSHIPS_PROP } from '${specifiers.mappers}';
 
 export class LazyMapper extends JsonPropertiesMapper implements IJsonPropertiesMapper {
     setRelationships(model: TJsonaModel, relationships: TJsonaRelationships): void {
@@ -96,6 +104,11 @@ export class LazyMapper extends JsonPropertiesMapper implements IJsonPropertiesM
         model[RELATIONSHIP_NAMES_PROP] = Object.keys(relationships);
     }
 }
+const fieldsRemap: TJsonaFieldsRemap = { attributes: { type: 'kind' }, relationships: { type: 'kindModel' } };
+const mapperOptions: [JsonPropertiesMapperOptionsType, ModelPropertiesMapperOptionsType] = [{ fieldsRemap }, { fieldsRemap }];
+export const remapped = new Jsona({ fieldsRemap: mapperOptions[0].fieldsRemap });
+export const readAside = (model: TJsonaModel): [unknown, TJsonaNonStandardRelationships | undefined] =>
+    [model[NON_STANDARD_ATTRIBUTES_PROP], model[NON_STANDARD_RELATIONSHIPS_PROP]];
 export type TCustomizable = [IModelPropertiesMapper, IDeserializeCache];
 export const body: TJsonApiBody = new Jsona({ jsonPropertiesMapper: new LazyMapper() }).serialize({ stuff: { type: 'a', id: '1' } });
 // No annotation: the declaration emit must be able to name the inferred types (TS2742 / TS2883 otherwise).
@@ -173,9 +186,11 @@ describe('public API importable from the published package', () => {
         expect(existsSync(join(appDir, 'node_modules', 'jsona', reactNativeEntry))).to.equal(true);
     });
 
-    it('both builds export defineRelationGetter and RELATIONSHIP_NAMES_PROP from the root', () => {
+    it('both builds export defineRelationGetter and the model property names from the root', () => {
         for (const build of builds) {
             expect(build.RELATIONSHIP_NAMES_PROP).to.equal('relationshipNames');
+            expect(build.NON_STANDARD_ATTRIBUTES_PROP).to.equal('nonStandardAttributes');
+            expect(build.NON_STANDARD_RELATIONSHIPS_PROP).to.equal('nonStandardRelationships');
             expect(build.defineRelationGetter).to.be.a('function');
         }
     });

@@ -14,8 +14,6 @@ import {
     createLookupObject,
     createResourceKey,
     getOwnProperty,
-    getReplaceableIdentity,
-    warnIfIdentityReplaced,
 } from '../utils.js';
 
 export class ReduxObjectDenormalizer {
@@ -123,7 +121,6 @@ export class ReduxObjectDenormalizer {
                 this.cachedModels[entityKey] = model;
 
                 this.propertiesMapper.setId(model, reduxObjectModel.id);
-                const identity = getReplaceableIdentity(model, reduxObjectModel);
 
                 if (reduxObjectModel.attributes) {
                     this.propertiesMapper.setAttributes(model, reduxObjectModel.attributes);
@@ -134,8 +131,6 @@ export class ReduxObjectDenormalizer {
                 if (relationships) {
                     this.propertiesMapper.setRelationships(model, relationships)
                 }
-
-                warnIfIdentityReplaced(model, identity, reduxObjectModel);
             }
         }
 
