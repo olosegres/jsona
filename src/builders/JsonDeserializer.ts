@@ -17,8 +17,9 @@ import {
     checkIsValidResourceType,
     createLookupObject,
     createResourceKey,
+    getModelIdentity,
     isPlainObject,
-    omitReservedMembers,
+    warnIfIdentityReplaced,
 } from '../utils.js';
 import { jsonStringify } from '../cache.js';
 
@@ -77,7 +78,9 @@ const countResourceWork = (data: TJsonApiData, mapper: IJsonPropertiesMapper): n
         for (const name of Object.keys(data.relationships)) {
             work += 1 + (conversion.camelizeRelationships ? name.length : 0);
             const relation = data.relationships[name];
-            if (relation == null || checkIsPrototypeSetterKey(name) || checkIsReservedMemberName(name)) continue;
+            if (relation == null || checkIsPrototypeSetterKey(name)) continue;
+            // 1.14.0 and 1.14.4 ignored such a value under a reserved name; an API that sends one keeps working.
+            if (!checkIsRecord(relation) && checkIsReservedMemberName(name)) continue;
             if (!checkIsRecord(relation)) throw new Error('Jsona can not deserialize, a relationship is not an object');
             const linkage = relation.data;
             if (Array.isArray(linkage)) work += linkage.length;
@@ -212,9 +215,10 @@ export class JsonDeserializer implements IJsonaDeserializer {
 
         if (model) {
             this.pm.setId(model, data.id);
+            const identity = getModelIdentity(model);
 
             if (data.attributes) {
-                this.pm.setAttributes(model, omitReservedMembers(data.attributes));
+                this.pm.setAttributes(model, data.attributes);
             }
 
             if (data.meta && this.pm.setMeta) {
@@ -234,6 +238,8 @@ export class JsonDeserializer implements IJsonaDeserializer {
             if (relationships) {
                 this.pm.setRelationships(model, relationships);
             }
+
+            warnIfIdentityReplaced(model, identity, data);
         }
 
         return model;
@@ -261,9 +267,8 @@ export class JsonDeserializer implements IJsonaDeserializer {
         const readyRelations = {};
 
         if (data.relationships) {
-            // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype. Never
-            // `type` or `id` either: a relationship of that name would replace the model's own.
-            const relationNames = Object.keys(data.relationships).filter((k) => !checkIsPrototypeSetterKey(k) && !checkIsReservedMemberName(k));
+            // Own names only, never "__proto__": `readyRelations[k] = …` must add a relationship, not replace a prototype.
+            const relationNames = Object.keys(data.relationships).filter((k) => !checkIsPrototypeSetterKey(k));
 
             for (const k of relationNames) {
                 const relation = data.relationships[k];

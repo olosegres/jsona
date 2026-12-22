@@ -11,13 +11,13 @@ import {
 import {
     checkIsPrototypeSetterKey,
     checkIsRecord,
-    checkIsReservedMemberName,
     checkIsValidResourceId,
     checkIsValidResourceType,
     createLookupObject,
     createResourceKey,
+    getModelIdentity,
     getOwnProperty,
-    omitReservedMembers,
+    warnIfIdentityReplaced,
 } from '../utils.js';
 
 class ReduxObjectDenormalizer implements IJsonaModelBuilder {
@@ -125,9 +125,10 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
                 this.cachedModels[entityKey] = model;
 
                 this.propertiesMapper.setId(model, reduxObjectModel.id);
+                const identity = getModelIdentity(model);
 
                 if (reduxObjectModel.attributes) {
-                    this.propertiesMapper.setAttributes(model, omitReservedMembers(reduxObjectModel.attributes));
+                    this.propertiesMapper.setAttributes(model, reduxObjectModel.attributes);
                 }
 
                 const relationships = this.buildRelationships(model, reduxObjectModel.relationships);
@@ -135,6 +136,8 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
                 if (relationships) {
                     this.propertiesMapper.setRelationships(model, relationships)
                 }
+
+                warnIfIdentityReplaced(model, identity, reduxObjectModel);
             }
         }
 
@@ -147,7 +150,7 @@ class ReduxObjectDenormalizer implements IJsonaModelBuilder {
             return null;
         }
         const relationNames = Object.keys(reduxObjectRelationships)
-            .filter((name) => !checkIsPrototypeSetterKey(name) && !checkIsReservedMemberName(name));
+            .filter((name) => !checkIsPrototypeSetterKey(name));
 
         if (!relationNames.length) {
             return null;

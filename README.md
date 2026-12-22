@@ -87,7 +87,37 @@ console.log(town); // will output:
 - `included` is present and non-null but not an array, or a resource's `attributes`, `relationships` or `meta` is present but not an object. Metadata that fails serialization for a cache key also raises an error;
 - repeated models exceed the work budget. This includes copying relationships, converting nested attributes and, with `camelizeMeta`, converting resource metadata even on otherwise empty resources. The budget reads the mapper's `camelizeAttributes`, `camelizeRelationships` and `camelizeMeta` fields rather than its class, so it also counts a `SwitchCaseJsonMapper` from the other build (ESM or CommonJS) than `Jsona`, and charges a custom mapper with such a field as if it converted.
 
-Jsona ignores attributes and relationships named `type` or `id`, which JSON:API reserves. Both built-in mappers also drop an attribute or relationship named `relationshipNames`: JSON:API allows that name, but Jsona uses it to list relationships. With case conversion enabled, `SwitchCaseJsonMapper` drops an attribute such as `relationship-names` that converts to `relationshipNames`, but keeps a relationship named `relationship-names` under its original name.
+Both built-in mappers drop an attribute or relationship named `relationshipNames`: JSON:API allows that name, but Jsona uses it to list relationships. With case conversion enabled, `SwitchCaseJsonMapper` drops an attribute such as `relationship-names` that converts to `relationshipNames`, but keeps a relationship named `relationship-names` under its original name.
+
+##### Attributes and relationships named `type` or `id`
+
+JSON:API reserves these two names, but some APIs send them. Such a field replaces the `type` or `id` of the model (a relationship wins over an attribute):
+
+```javascript
+dataFormatter.deserialize({data: {type: 'box', id: '1', attributes: {type: 'line'}}}); // {type: 'line', id: '1'}
+```
+
+- Version 1.14.4 dropped these fields by mistake; 1.14.5 restores them.
+- Jsona itself finds related, included and cached resources by the `type` and `id` that the resource declares, never by such a field. The same goes for `denormalizeReduxObject`.
+- The first replacement prints one `console.warn` per process. In 2.0 the model will keep its own `type` and `id`, and the properties mapper will get the clashing value instead.
+- **On a server, do not trust `model.id` and `model.type` of a body sent by a client.** A client can send `{"type": "comment", "id": "5", "attributes": {"id": "999"}}`: a check of the id in the raw body sees 5, the model says 999. An id from `attributes` is not validated either and may be an object. Take both from the raw body after checking them, or reject bodies with these fields.
+
+To keep both values now, move the field in your own mapper:
+
+```typescript
+import { Jsona, JsonPropertiesMapper } from 'jsona';
+import type { TAnyKeyValueObject, TJsonaModel } from 'jsona';
+
+class BoxMapper extends JsonPropertiesMapper {
+    setAttributes(model: TJsonaModel, { type, ...attributes }: TAnyKeyValueObject) {
+        super.setAttributes(model, type === undefined ? attributes : { ...attributes, attributeType: type });
+    }
+}
+
+const dataFormatter = new Jsona({ jsonPropertiesMapper: new BoxMapper() });
+```
+
+##### Limits
 
 Limit input size and nesting separately. Deep acyclic graphs and deeply nested case conversions can exhaust the call stack. Custom mappers and caches can do additional work. Built-in diagnostics omit whole models and JSON parser excerpts, but may include relationship names or a resource's `type` and `id`.
 

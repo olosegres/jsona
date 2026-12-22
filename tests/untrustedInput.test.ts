@@ -150,22 +150,7 @@ describe('deserialize: type and id follow JSON:API', () => {
         describe(mapperName, () => {
             const deserialize = (body: unknown) => new Jsona({ jsonPropertiesMapper: createMapper() }).deserialize(body as never) as TJsonaModel;
 
-            it('keeps the resource id and type when attributes carry id and type', () => {
-                const model = deserialize({ data: { type: 'comment', id: '5', attributes: { type: 'admin', id: '999', text: 'hi' } } });
-                expect(model).to.deep.equal({ type: 'comment', id: '5', text: 'hi' });
-            });
-
-            it('ignores relationships named id and type', () => {
-                const model = deserialize({
-                    data: {
-                        type: 'comment', id: '5',
-                        relationships: { id: { data: { type: 'comment', id: '999' } }, type: { data: { type: 'role', id: '1' } } },
-                    },
-                });
-                expect(model.id).to.equal('5');
-                expect(model.type).to.equal('comment');
-                expect(model.relationshipNames ?? []).to.deep.equal([]);
-            });
+            // Attributes and relationships named type and id: tests/reservedFieldNames.test.ts
 
             it('drops an attribute that would replace the list of relationship names', () => {
                 const name = mapperName === 'SwitchCaseJsonMapper' ? 'relationship-names' : 'relationshipNames';
@@ -236,18 +221,6 @@ describe('deserialize: type and id follow JSON:API', () => {
     }
 
     describe('denormalizeReduxObject', () => {
-        it('keeps the entity id and type when attributes carry id and type, and ignores relationships named id', () => {
-            const model = new Jsona().denormalizeReduxObject({
-                reduxObject: {
-                    comment: { 5: { id: '5', attributes: { id: '999', type: 'admin', text: 'hi' }, relationships: { id: { data: { type: 'comment', id: '5' } } } } },
-                } as never,
-                entityType: 'comment',
-                entityIds: '5',
-            }) as TJsonaModel;
-
-            expect(model).to.deep.equal({ type: 'comment', id: '5', text: 'hi' });
-        });
-
         it('rejects an entity whose id is an object', () => {
             const reduxObject = { comment: { 5: { id: { $ne: null } } } } as never;
             expect(() => new Jsona().denormalizeReduxObject({ reduxObject, entityType: 'comment', entityIds: '5' })).to.throw(Error, /^Jsona can not denormalize/);

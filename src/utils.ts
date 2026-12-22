@@ -1,6 +1,8 @@
 import {
     TJsonaIncludeNamesChain,
-    TJsonaNormalizedIncludeNamesTree
+    TJsonaModel,
+    TJsonaNormalizedIncludeNamesTree,
+    TJsonApiData
 } from './JsonaTypes.js';
 
 /**
@@ -45,16 +47,41 @@ export function checkIsReservedMemberName(name: unknown): boolean {
     return reservedMemberNames.indexOf(name as string) !== -1;
 }
 
+/** Once per process (per loaded build, should an application load both), so a busy server does not log it for every body. */
+let isReservedNameWarningShown = false;
+
+/** The model's own `type` and `id` values; a lazy relationship getter reads as undefined and is not run. */
+export function getModelIdentity(model: TJsonaModel): unknown[] {
+    return reservedMemberNames.map((name) => Object.getOwnPropertyDescriptor(model, name)?.value);
+}
+
 /**
- * Attributes without `type` and `id`, which would otherwise overwrite the model's own (a body checked for id 5 would update id 999).
- * The same object when it has neither, or when it is not an object at all.
+ * Warns, once, when an attribute or relationship named `type` or `id` replaced the model's own. Judged by the model itself, so a
+ * custom mapper that puts the value elsewhere gets no warning. Quotes nothing from the body, which may hold personal data.
+ * @param identity getModelIdentity of the model before its attributes and relationships were set
  */
-export function omitReservedMembers<T>(members: T): T {
-    if (!members || typeof members !== 'object' || !Object.keys(members).some(checkIsReservedMemberName)) {
-        return members;
+export function warnIfIdentityReplaced(
+    model: TJsonaModel,
+    identity: unknown[],
+    { attributes, relationships }: Pick<TJsonApiData, 'attributes' | 'relationships'>,
+): void {
+    if (isReservedNameWarningShown) {
+        return;
     }
-    // fromEntries defines own properties: a "__proto__" entry stays an ordinary key here and is dropped by the mapper later.
-    return Object.fromEntries(Object.entries(members).filter(([name]) => !checkIsReservedMemberName(name))) as T;
+    const currentIdentity = getModelIdentity(model);
+    const isIdentityReplaced = reservedMemberNames.some((name, index) =>
+        currentIdentity[index] !== identity[index]
+        && [attributes, relationships].some((members) => getOwnProperty(members, name) !== undefined)
+    );
+    if (!isIdentityReplaced) {
+        return;
+    }
+    isReservedNameWarningShown = true;
+    console.warn(
+        'Jsona: an attribute or relationship named "type" or "id" replaced the type or id of its model. JSON:API reserves these '
+        + 'names, so the payload breaks the specification. In jsona 2.0 the model will keep its own type and id, and the properties '
+        + 'mapper will get the clashing value instead. This warning is shown once.'
+    );
 }
 
 /** A resource's `type`: a non-empty string (JSON:API), so no mapper ever gets a number or an object to change the case of. */
