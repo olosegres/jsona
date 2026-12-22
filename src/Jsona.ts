@@ -10,19 +10,19 @@ import {
     TReduxObject,
     IDeserializeCacheConstructor,
     TDeserializeOptions
-} from './JsonaTypes';
+} from './JsonaTypes.js';
 
-import {checkIsRecord, checkIsValidResourceId, checkIsValidResourceType, jsonParse} from './utils';
-import ModelsSerializer from './builders/ModelsSerializer';
-import JsonDeserializer from './builders/JsonDeserializer';
-import ReduxObjectDenormalizer from './builders/ReduxObjectDenormalizer';
+import {checkIsRecord, checkIsValidResourceId, checkIsValidResourceType, jsonParse} from './utils.js';
+import ModelsSerializer from './builders/ModelsSerializer.js';
+import JsonDeserializer from './builders/JsonDeserializer.js';
+import ReduxObjectDenormalizer from './builders/ReduxObjectDenormalizer.js';
 
 import {
     ModelPropertiesMapper,
     JsonPropertiesMapper
-} from './simplePropertyMappers';
+} from './simplePropertyMappers.js';
 
-import { DeserializeCache } from './cache';
+import { DeserializeCache } from './cache.js';
 
 class Jsona {
 

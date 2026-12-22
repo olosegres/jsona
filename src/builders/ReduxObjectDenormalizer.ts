@@ -7,7 +7,7 @@ import {
     TReduxObjectModel,
     TJsonApiRelationships,
     TJsonApiRelationshipData
-} from '../JsonaTypes';
+} from '../JsonaTypes.js';
 import {
     checkIsPrototypeSetterKey,
     checkIsRecord,
@@ -18,7 +18,7 @@ import {
     createResourceKey,
     getOwnProperty,
     omitReservedMembers,
-} from '../utils';
+} from '../utils.js';
 
 class ReduxObjectDenormalizer implements IJsonaModelBuilder {
 

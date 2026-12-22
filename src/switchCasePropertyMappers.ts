@@ -5,18 +5,18 @@ import {
     TJsonaModel, TJsonaRelationships,
     SwitchCaseModelMapperOptionsType,
     SwitchCaseJsonMapperOptionsType,
-} from './JsonaTypes';
+} from './JsonaTypes.js';
 import {
     ModelPropertiesMapper, 
     JsonPropertiesMapper,
     RELATIONSHIP_NAMES_PROP,
-} from './simplePropertyMappers';
+} from './simplePropertyMappers.js';
 import {
     checkIsPrototypeSetterKey,
     checkIsSafeKey,
     createLookupObject,
     isPlainObject
-} from './utils';
+} from './utils.js';
 
 export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IModelPropertiesMapper {
 
@@ -72,7 +72,7 @@ export class SwitchCaseModelMapper extends ModelPropertiesMapper implements IMod
 
         // Only the relationship names change case: the values are the related models themselves, which the serializer reads
         // again (their relationshipNames, relationships and nested includes) through this same mapper.
-        const kebabCasedRelationships = createLookupObject();
+        const kebabCasedRelationships = createLookupObject<TJsonaRelationships[string]>();
         Object.keys(camelCasedRelationships).forEach((camelName) => {
             const kebabName = this.convertFromCamelCaseString(camelName);
             if (checkIsSafeKey(kebabName)) {

@@ -8,6 +8,9 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_DIR = fileURLToPath(new URL('..', import.meta.url));
+/** @param {string} path */
+export const importFile = (path) => import(pathToFileURL(path).href);
+
 const BUILD_INPUTS = ['src', 'rollup.config.js', 'tsconfig.json', 'package.json'];
 
 /** @param {string} dir an empty scratch directory */
@@ -20,7 +23,7 @@ export const buildAndLoadPublishedEntries = async (dir) => {
     });
 
     const rootExports = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).exports['.'];
-    const esm = await import(pathToFileURL(join(dir, rootExports.import)).href);
-    const cjs = createRequire(join(dir, 'package.json'))(join(dir, rootExports.require));
+    const esm = await importFile(join(dir, rootExports.import.default));
+    const cjs = createRequire(join(dir, 'package.json'))(join(dir, rootExports.require.default));
     return { esm, cjs };
 };

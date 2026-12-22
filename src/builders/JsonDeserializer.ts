@@ -8,7 +8,7 @@ import {
     IDeserializeCache,
     TResourceIdObj,
     SwitchCaseJsonMapperOptionsType,
-} from '../JsonaTypes';
+} from '../JsonaTypes.js';
 import {
     checkIsPrototypeSetterKey,
     checkIsRecord,
@@ -19,8 +19,8 @@ import {
     createResourceKey,
     isPlainObject,
     omitReservedMembers,
-} from '../utils';
-import { jsonStringify } from '../cache';
+} from '../utils.js';
+import { jsonStringify } from '../cache.js';
 
 /**
  * Repeated models may copy fields, convert nested values and resolve linkages. Allow the larger

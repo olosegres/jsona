@@ -1,7 +1,7 @@
 import {
     IDeserializeCache, TAnyKeyValueObject, TJsonaModel, TJsonApiData, TResourceIdObj
-} from './JsonaTypes';
-import { createLookupObject, createResourceKey } from './utils';
+} from './JsonaTypes.js';
+import { createLookupObject, createResourceKey } from './utils.js';
 
 
 export function jsonStringify(json: TAnyKeyValueObject): string {

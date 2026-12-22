@@ -1,7 +1,7 @@
 import {
     TJsonaIncludeNamesChain,
     TJsonaNormalizedIncludeNamesTree
-} from './JsonaTypes';
+} from './JsonaTypes.js';
 
 /**
  * The one key whose assignment (`object[key] = value`) changes an ordinary object's prototype instead of adding a property.

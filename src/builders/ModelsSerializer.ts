@@ -7,7 +7,7 @@ import {
     TJsonaUniqueIncluded,
     IModelPropertiesMapper,
     IModelsSerializer,
-} from '../JsonaTypes';
+} from '../JsonaTypes.js';
 
 import {
     checkIsPrototypeSetterKey,
@@ -16,7 +16,7 @@ import {
     createLookupObject,
     createResourceKey,
     getOwnProperty,
-} from '../utils';
+} from '../utils.js';
 
 export class ModelsSerializer implements IModelsSerializer {
 

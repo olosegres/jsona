@@ -189,6 +189,13 @@ You can control process of building simplified objects, just use your own [prope
 
 With [IJsonPropertiesMapper](src/JsonaTypes.ts) you can implement your way of creation simplified objects (data models) from JSON, with [IModelPropertiesMapper](src/JsonaTypes.ts) implement how to give back values from data model to JSON.
 
+The types, the built-in mappers and the helpers for lazy relationships are exported from the package root:
+```typescript
+import { JsonPropertiesMapper, defineRelationGetter, RELATIONSHIP_NAMES_PROP } from 'jsona';
+import type { IJsonPropertiesMapper, IModelPropertiesMapper, IDeserializeCache, TJsonApiBody, TJsonaModel } from 'jsona';
+```
+Deep imports such as `jsona/lib/JsonaTypes` and `jsona/lib/simplePropertyMappers` (no file extension) work too.
+
 It gives unlimited possibilities to integrate Jsona with react, redux, angular2
 
 Example of passing your own [propertyMappers](src/simplePropertyMappers.ts) to Jsona:
