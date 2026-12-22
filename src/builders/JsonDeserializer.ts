@@ -31,7 +31,7 @@ import {
  * A unit is the cost of a link to a model already built, about 0.2 µs on a loaded server; the other costs are measured against it.
  * - The floor, under a second, allows 1200 links with their own meta to one resource of 1000 converted fields.
  * - The factor bounds how many times, on average, a resource is built again: 800 users in 8 groups need 200.
- * - SIZE_FACTOR: 800 users in 8 groups need 4.7 units per character; a 1 MB body ends at 6 million units, about 1.5 s.
+ * - SIZE_FACTOR: 800 users in 8 groups need 4.7 units per character; a 1 MB body ends at 6 million units, about 1.5–2 s.
  * TDeserializeOptions.repeatedModelsWorkLimit replaces all three.
  */
 const REPEATED_MODELS_WORK_FLOOR = 4000000;
