@@ -127,6 +127,10 @@ export class SwitchCaseJsonMapper extends JsonPropertiesMapper implements IJsonP
         this.regex = new RegExp(`${this.switchChar}([a-z0-9])`, 'g');
     }
 
+    protected getBuiltInMethods(): JsonPropertiesMapper {
+        return SwitchCaseJsonMapper.prototype;
+    }
+
     createModel(type: string): TJsonaModel {
         // an API may send no type, or a number
         if (!this.camelizeType || typeof type !== 'string') {

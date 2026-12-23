@@ -209,8 +209,9 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
 
     protected fieldsRemap?: TNormalizedFieldsRemap;
     /**
-     * The model names each model's attributes took. A relationship never replaces one. Not "any own property": a custom createModel
-     * may return an instance with initialised fields.
+     * The model names each model's attributes took, only for a mapper with model-writing methods of its own: a createModel may
+     * initialise fields and a links or meta hook may write some, and a relationship may replace those. The built-in methods write
+     * nothing of the kind, so their models are read instead: a set per model takes about as much memory as the model itself.
      */
     protected attributeNamesByModel = new WeakMap<TJsonaModel, Set<string>>();
 
@@ -246,6 +247,56 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
         return reservedModelProps.has(modelName) || Boolean(this.fieldsRemap?.targets.has(modelName));
     }
 
+    /** The built-in class whose methods this mapper has, unless it overrides them. */
+    protected getBuiltInMethods(): JsonPropertiesMapper {
+        return JsonPropertiesMapper.prototype;
+    }
+
+    /**
+     * Whether a method that may write fields onto the model is not the built-in one: overridden, or assigned on the instance.
+     * Runs twice per model, so the methods are compared one by one: a loop over their names is measurably slower.
+     */
+    protected checkHasOwnModelWriters(): boolean {
+        const builtIn = this.getBuiltInMethods();
+        return this.createModel !== builtIn.createModel
+            || this.setId !== builtIn.setId
+            || this.setAttributes !== builtIn.setAttributes
+            || this.setMeta !== builtIn.setMeta
+            || this.setLinks !== builtIn.setLinks
+            || this.setResourceIdObjMeta !== builtIn.setResourceIdObjMeta
+            || this.setRelationships !== builtIn.setRelationships
+            || this.setRelationshipLinks !== builtIn.setRelationshipLinks
+            || this.setRelationshipMeta !== builtIn.setRelationshipMeta;
+    }
+
+    /** Remembers the model names that attributes took, when the model itself will not tell them from other fields. */
+    protected rememberAttributeNames(model: TJsonaModel, names: Set<string>): void {
+        if (!this.checkHasOwnModelWriters()) {
+            return;
+        }
+        const rememberedNames = this.attributeNamesByModel.get(model);
+        if (rememberedNames) {
+            names.forEach((name) => rememberedNames.add(name));
+        } else {
+            this.attributeNamesByModel.set(model, names);
+        }
+    }
+
+    /**
+     * Whether an attribute has this model name. On a model that only built-in methods wrote, every own property but Jsona's own names
+     * (checked before) and the relationships set earlier is an attribute.
+     */
+    protected checkIsAttributeName(model: TJsonaModel, modelName: string, hasOwnModelWriters: boolean): boolean {
+        if (hasOwnModelWriters) {
+            return Boolean(this.attributeNamesByModel.get(model)?.has(modelName));
+        }
+        if (!Object.prototype.hasOwnProperty.call(model, modelName)) {
+            return false;
+        }
+        const relationshipNames = model[RELATIONSHIP_NAMES_PROP];
+        return !Array.isArray(relationshipNames) || relationshipNames.indexOf(modelName) === -1;
+    }
+
     /** The model's container for fields kept aside, created on first use. */
     protected getNonStandardContainer(model: TJsonaModel, containerName: string): TAnyKeyValueObject {
         const container = Object.prototype.hasOwnProperty.call(model, containerName) ? model[containerName] : undefined;
@@ -258,7 +309,8 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
     setAttributes(model: TJsonaModel, attributes: TAnyKeyValueObject) {
         const remappedNames = this.fieldsRemap?.attributes.toModel;
         const jsonNames = Object.keys(attributes);
-        const takenNames = this.attributeNamesByModel.get(model) ?? new Set<string>();
+        // an attribute set by an earlier call may be replaced; one of this call may not
+        const newNames = new Set<string>();
 
         // remapped attributes first: their model names are theirs, whatever the order of the body
         if (remappedNames) {
@@ -266,7 +318,7 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
                 const modelName = remappedNames[jsonName];
                 if (modelName !== undefined) {
                     model[modelName] = this.toModelAttributeValue(attributes[jsonName]);
-                    takenNames.add(modelName);
+                    newNames.add(modelName);
                 }
             }
         }
@@ -281,16 +333,16 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
             if (checkIsPrototypeSetterKey(modelName)) {
                 continue;
             }
-            if (this.checkIsModelNameReserved(modelName) || takenNames.has(modelName)) {
+            if (this.checkIsModelNameReserved(modelName) || newNames.has(modelName)) {
                 nonStandardAttributes ??= this.getNonStandardContainer(model, NON_STANDARD_ATTRIBUTES_PROP);
                 nonStandardAttributes[jsonName] = attributes[jsonName];
             } else {
                 model[modelName] = this.toModelAttributeValue(attributes[jsonName]);
-                takenNames.add(modelName);
+                newNames.add(modelName);
             }
         }
 
-        this.attributeNamesByModel.set(model, takenNames);
+        this.rememberAttributeNames(model, newNames);
     }
 
     setMeta(model: TJsonaModel, meta: TAnyKeyValueObject) {
@@ -307,7 +359,7 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
 
     setRelationships(model: TJsonaModel, relationships: TJsonaRelationships) {
         const remappedNames = this.fieldsRemap?.relationships.toModel;
-        const attributeNames = this.attributeNamesByModel.get(model);
+        const hasOwnModelWriters = this.checkHasOwnModelWriters();
         const jsonNames = Object.keys(relationships);
         // a relationship set by an earlier call may be replaced, as before; one of this call may not
         const newNames = new Set<string>();
@@ -331,7 +383,11 @@ export class JsonPropertiesMapper implements IJsonPropertiesMapper {
             if (checkIsPrototypeSetterKey(modelName)) {
                 continue;
             }
-            if (this.checkIsModelNameReserved(modelName) || attributeNames?.has(modelName) || newNames.has(modelName)) {
+            if (
+                this.checkIsModelNameReserved(modelName)
+                || newNames.has(modelName)
+                || this.checkIsAttributeName(model, modelName, hasOwnModelWriters)
+            ) {
                 nonStandardRelationships ??= this.getNonStandardContainer(model, NON_STANDARD_RELATIONSHIPS_PROP);
                 setRelation(nonStandardRelationships, jsonName, relationships[jsonName]);
             } else {

@@ -309,6 +309,65 @@ describe('fields kept aside: placement', () => {
         });
     });
 
+    for (const [mapperName, createMapper] of mappers) {
+        it(`a later setAttributes updates an attribute, and a relationship still never replaces it (${mapperName})`, () => {
+            const mapper = createMapper();
+            const model = mapper.createModel('box');
+            mapper.setAttributes(model, { note: 'text', createdAt: '2020' });
+            mapper.setAttributes(model, { createdAt: 'converted' });
+            mapper.setRelationships(model, { note: { type: 'note', id: '1' }, createdAt: { type: 'date', id: '1' } });
+            expect(model).to.deep.equal({
+                type: 'box', note: 'text', createdAt: 'converted', relationshipNames: [],
+                nonStandardRelationships: { note: { type: 'note', id: '1' }, createdAt: { type: 'date', id: '1' } },
+            });
+        });
+
+        it(`remembers no attribute names of the models it built (${mapperName})`, () => {
+            const mapper = createMapper();
+            const model = new Jsona({ jsonPropertiesMapper: mapper }).deserialize(cases.attributeAndRelationship.body) as TJsonaModel;
+            expect(model.author).to.equal('text');
+            expect(mapper['attributeNamesByModel'].has(model)).to.equal(false);
+        });
+    }
+
+    it('a mapper that calls super.setAttributes again updates the attribute', () => {
+        class DateMapper extends JsonPropertiesMapper {
+            setAttributes(model: TJsonaModel, attributes: TAnyKeyValueObject) {
+                super.setAttributes(model, attributes);
+                if (attributes.createdAt) {
+                    super.setAttributes(model, { createdAt: `date ${attributes.createdAt}` });
+                }
+            }
+        }
+        const model = new Jsona({ jsonPropertiesMapper: new DateMapper() })
+            .deserialize(box({ attributes: { createdAt: '2020', author: 'text' }, relationships: { author: link(user) } }, [user]));
+        expect(model).to.deep.equal({
+            type: 'box', id: '1', createdAt: 'date 2020', author: 'text', relationshipNames: [], nonStandardRelationships: { author: userModel },
+        });
+    });
+
+    for (const reader of readers) {
+        it(`a field a links or meta hook wrote is no attribute: the relationship takes it (${reader.name})`, () => {
+            class HookMapper extends JsonPropertiesMapper {
+                setRelationshipLinks(model: TJsonaModel, name: string, links: TJsonApiLinks) {
+                    model[name] = { links };
+                }
+                // assigned on the instance, as code that patches one mapper does
+                setRelationshipMeta = (model: TJsonaModel, name: string, meta: TAnyKeyValueObject) => { model[name] = { meta }; };
+            }
+            const relationships = {
+                owner: { ...link(user), links: { related: '/owner' } }, kind: { ...link(kind), meta: { n: 1 } }, author: link(user),
+            };
+            const model = reader.read(
+                new Jsona({ jsonPropertiesMapper: new HookMapper() }),
+                box({ attributes: { author: 'text' }, relationships }, [user, kind]),
+            );
+            expect([model.owner, model.kind, model.author]).to.deep.equal([userModel, kindModel, 'text']);
+            expect(model.relationshipNames).to.deep.equal(['owner', 'kind']);
+            expect(model.nonStandardRelationships).to.deep.equal({ author: userModel });
+        });
+    }
+
     it('a field a custom createModel initialised is no attribute: a relationship of that name takes it', () => {
         class InitialisingMapper extends JsonPropertiesMapper {
             createModel(type: string) {
