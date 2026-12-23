@@ -295,6 +295,14 @@ add('a JsonDeserializer subclass that hides included records', ({ Jsona, JsonDes
     }
     return new Jsona({ JsonDeserializer: Custom }).deserialize(linkedBody());
 });
+add('a JsonDeserializer subclass that hides an included record whose type and id join to toString', ({ Jsona, JsonDeserializer }) => {
+    class Custom extends JsonDeserializer {
+        buildIncludedInObject() { return {}; }
+    }
+    return new Jsona({ JsonDeserializer: Custom }).deserialize({
+        data: post({ relationships: { author: { data: { type: 'to', id: 'String' } } } }), included: [user({ type: 'to', id: 'String' })],
+    });
+});
 add('a JsonDeserializer subclass that takes an array body', ({ Jsona, JsonDeserializer }) => {
     class Custom extends JsonDeserializer {
         setJsonParsedObject(body: unknown) { super.setJsonParsedObject({ data: body } as never); }

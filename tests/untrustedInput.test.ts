@@ -611,6 +611,14 @@ describe('type + id keys never collide', () => {
         expect(cache.createCacheKey(data, { type: 'item', id: 2 })).to.not.equal(key);
         data.type = 'other';
         expect(cache.createCacheKey(data, { type: 'other', id: 2 })).to.not.equal(cache.createCacheKey(data, { type: 'item', id: 2 }));
+
+        // an id object, as database drivers use, may change in place and stay the same object
+        const objectId = { value: '1', toString() { return this.value; } };
+        const id = objectId as unknown as string;
+        const dataWithObjectId: TJsonApiData = { ...data, id };
+        const keyBefore = cache.createCacheKey(dataWithObjectId, { type: 'other', id });
+        objectId.value = '2';
+        expect(cache.createCacheKey(dataWithObjectId, { type: 'other', id })).to.not.equal(keyBefore);
     });
 
     it('serializes both item/11 and item1/1 into included', () => {

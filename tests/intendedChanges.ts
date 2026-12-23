@@ -50,6 +50,9 @@ intend('names from input never read functions a model inherits; 1.14.0 sent them
         data: { type: 'post', id: '1', attributes: { title: 'a', author: { type: 'user', id: '2', name: 'b' } } },
     }]),
 )));
+intend('a link never resolves to a member an index inherits; 1.14.0 built a model of Object.prototype.toString', {
+    'a JsonDeserializer subclass that hides an included record whose type and id join to toString': withAuthor({ type: 'to', id: 'String' }),
+});
 intend('input must not replace the list of relationship names, which decides what serialize sends (README)', {
     ...withSwitchCase({
         'an attribute named relationshipNames': { type: 'post', id: '1', n: 1 },

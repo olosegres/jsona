@@ -73,7 +73,8 @@ export class DeserializeCache implements IDeserializeCache {
     /**
      * The key of a linkage without meta to a resource without meta, by far the most common one. Remembered per resource object: a
      * string built anew for each linkage must be hashed again, which took most of the time of reading a body with many linkages. The
-     * type and id are compared, so a resource object changed since gets its new key.
+     * type and id are compared, so a resource object changed since gets its new key;
+     * an id that is an object is never remembered, as it may change in place and still compare equal.
      * Not for a resource without attributes and relationships: it is a new object for each linkage.
      */
     protected getPlainLinkageKey(data: TJsonApiData): string {
