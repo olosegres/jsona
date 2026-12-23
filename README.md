@@ -258,6 +258,7 @@ Deep imports such as `jsona/lib/JsonaTypes` and `jsona/lib/simplePropertyMappers
 For mapper authors:
 - The builders hand `setAttributes` and `setRelationships` the attributes and relationships as the body has them, `type` and `id` included. Where a field lands is the mapper's decision: a mapper that extends a built-in one gets the [rules above](#fields-jsona-keeps-aside) through `super`; one written from scratch decides itself. Jsona's own lookups, cache and `included` use the resource's declared `type` and `id`, whatever the mapper writes.
 - `setRelationshipLinks` and `setRelationshipMeta` get the relationship's name as in the body, also for a remapped relationship or one in `nonStandardRelationships`.
+- Extend a built-in mapper rather than wrap it (call one that your mapper holds): a wrapped one does not see what your methods write, so it takes every property already on a plain-object model for an attribute, and a relationship of that name goes to `nonStandardRelationships`. On a model that is an instance of a class it tells them apart.
 - A built-in mapper's constructor takes `{fieldsRemap}` (see [fieldsRemap](#fieldsremap)); a subclass passes it on with `super(options)`.
 
 The package ships ES2015 classes. A subclass of a mapper must be compiled for ES2015 or later (TypeScript `target`, Babel presets): compiled to ES5, it throws `Class constructor … cannot be invoked without 'new'`.

@@ -27,6 +27,7 @@ import type {
     TJsonApiData,
     TJsonApiLinks,
     TReduxObject,
+    TResourceIdObj,
 } from '../src/JsonaTypes';
 
 const mappers = [['JsonPropertiesMapper', () => new JsonPropertiesMapper()], ['SwitchCaseJsonMapper', () => new SwitchCaseJsonMapper()]] as const;
@@ -379,6 +380,41 @@ describe('fields kept aside: placement', () => {
         expect(model.note).to.deep.equal(userModel);
         expect(model.relationshipNames).to.deep.equal(['note']);
     });
+
+    class BoxModel {
+        [name: string]: unknown;
+        owner: unknown = null;
+        constructor(public type: string) {}
+    }
+
+    /** Calls a built-in mapper it holds instead of extending it; its models are class instances with an initialised field. */
+    class WrappingMapper implements IJsonPropertiesMapper {
+        constructor(private inner: IJsonPropertiesMapper) {}
+        createModel(type: string) { return type === 'box' ? new BoxModel(type) : this.inner.createModel(type); }
+        setId(model: TJsonaModel, id: string | number) { this.inner.setId(model, id); }
+        setAttributes(model: TJsonaModel, attributes: TAnyKeyValueObject) { this.inner.setAttributes(model, attributes); }
+        setMeta(model: TJsonaModel, meta: TAnyKeyValueObject) { this.inner.setMeta(model, meta); }
+        setLinks(model: TJsonaModel, links: TJsonApiLinks) { this.inner.setLinks(model, links); }
+        setResourceIdObjMeta(model: TJsonaModel, meta: TResourceIdObj) { this.inner.setResourceIdObjMeta(model, meta); }
+        setRelationships(model: TJsonaModel, relationships: TJsonaRelationships) { this.inner.setRelationships(model, relationships); }
+        setRelationshipLinks() {}
+        setRelationshipMeta() {}
+    }
+
+    for (const reader of readers) {
+        for (const [mapperName, createMapper] of mappers) {
+            it(`a mapper that wraps ${mapperName}: a field its model class initialised is no attribute (${reader.name})`, () => {
+                const jsona = new Jsona({ jsonPropertiesMapper: new WrappingMapper(createMapper()) });
+                const body = box({ attributes: { author: 'text' }, relationships: { owner: link(user), author: link(user) } }, [user]);
+                const model = reader.read(jsona, body);
+                expect(model).to.be.instanceOf(BoxModel);
+                expect([model.owner, model.author]).to.deep.equal([userModel, 'text']);
+                expect(model.relationshipNames).to.deep.equal(['owner']);
+                expect(model.nonStandardRelationships).to.deep.equal({ author: userModel });
+                expect(jsona.serialize({ stuff: model }).data).to.deep.equal(body.data);
+            });
+        }
+    }
 });
 
 /** What serialize writes of a body: no resource meta or links, no linkage meta, no relationship links or meta. */
