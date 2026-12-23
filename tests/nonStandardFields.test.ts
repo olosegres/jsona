@@ -347,39 +347,105 @@ describe('fields kept aside: placement', () => {
         });
     });
 
-    for (const reader of readers) {
-        it(`a field a links or meta hook wrote is no attribute: the relationship takes it (${reader.name})`, () => {
-            class HookMapper extends JsonPropertiesMapper {
-                setRelationshipLinks(model: TJsonaModel, name: string, links: TJsonApiLinks) {
-                    model[name] = { links };
-                }
-                // assigned on the instance, as code that patches one mapper does
-                setRelationshipMeta = (model: TJsonaModel, name: string, meta: TAnyKeyValueObject) => { model[name] = { meta }; };
+    /** Links and meta hooks that write a field onto the model, one mapper for each. */
+    const hookMappers = {
+        setRelationshipLinks: class extends JsonPropertiesMapper {
+            setRelationshipLinks(model: TJsonaModel, name: string, links: TJsonApiLinks) {
+                model[name] = { links };
             }
-            const relationships = {
-                owner: { ...link(user), links: { related: '/owner' } }, kind: { ...link(kind), meta: { n: 1 } }, author: link(user),
+        },
+        setRelationshipMeta: class extends JsonPropertiesMapper {
+            // assigned on the instance, as code that patches one mapper does
+            setRelationshipMeta = (model: TJsonaModel, name: string, meta: TAnyKeyValueObject) => { model[name] = { meta }; };
+        },
+    };
+
+    for (const reader of readers) {
+        for (const [methodName, HookMapper] of Object.entries(hookMappers)) {
+            it(`a field that an own ${methodName} wrote is no attribute: the relationship takes it (${reader.name})`, () => {
+                const relationships = {
+                    owner: { ...link(user), links: { related: '/owner' }, meta: { n: 1 } }, author: link(user),
+                };
+                const model = reader.read(
+                    new Jsona({ jsonPropertiesMapper: new HookMapper() }),
+                    box({ attributes: { author: 'text' }, relationships }, [user]),
+                );
+                expect([model.owner, model.author]).to.deep.equal([userModel, 'text']);
+                expect(model.relationshipNames).to.deep.equal(['owner']);
+                expect(model.nonStandardRelationships).to.deep.equal({ author: userModel });
+            });
+        }
+    }
+
+    const writeOwner = (model: TJsonaModel) => {
+        if (model.type === 'box') {
+            model.owner = null;
+        }
+    };
+
+    /** The other methods that get the model, one mapper for each: it overrides only that method, which also writes the field `owner`. */
+    const fieldWritingMappers = {
+        createModel: class extends JsonPropertiesMapper {
+            createModel(type: string) {
+                const model = super.createModel(type);
+                writeOwner(model);
+                return model;
+            }
+        },
+        setId: class extends JsonPropertiesMapper {
+            setId(model: TJsonaModel, id: string | number) {
+                super.setId(model, id);
+                writeOwner(model);
+            }
+        },
+        setAttributes: class extends JsonPropertiesMapper {
+            setAttributes(model: TJsonaModel, attributes: TAnyKeyValueObject) {
+                super.setAttributes(model, attributes);
+                writeOwner(model);
+            }
+        },
+        setMeta: class extends JsonPropertiesMapper {
+            setMeta(model: TJsonaModel, meta: TAnyKeyValueObject) {
+                super.setMeta(model, meta);
+                writeOwner(model);
+            }
+        },
+        setLinks: class extends JsonPropertiesMapper {
+            setLinks(model: TJsonaModel, links: TJsonApiLinks) {
+                super.setLinks(model, links);
+                writeOwner(model);
+            }
+        },
+        setResourceIdObjMeta: class extends JsonPropertiesMapper {
+            setResourceIdObjMeta(model: TJsonaModel, meta: TResourceIdObj) {
+                super.setResourceIdObjMeta(model, meta);
+                writeOwner(model);
+            }
+        },
+        setRelationships: class extends JsonPropertiesMapper {
+            setRelationships(model: TJsonaModel, relationships: TJsonaRelationships) {
+                writeOwner(model);
+                super.setRelationships(model, relationships);
+            }
+        },
+    };
+
+    for (const [methodName, FieldWritingMapper] of Object.entries(fieldWritingMappers)) {
+        it(`a field that an own ${methodName} wrote is no attribute: the relationship takes it`, () => {
+            // the box is a linked resource, so that every method runs for it: setResourceIdObjMeta gets a linkage's meta
+            const linkedBox = {
+                type: 'box', id: '1', attributes: { author: 'text' }, meta: { m: 1 }, links: { self: '/boxes/1' },
+                relationships: { owner: link(user), author: link(user) },
             };
-            const model = reader.read(
-                new Jsona({ jsonPropertiesMapper: new HookMapper() }),
-                box({ attributes: { author: 'text' }, relationships }, [user, kind]),
-            );
-            expect([model.owner, model.kind, model.author]).to.deep.equal([userModel, kindModel, 'text']);
-            expect(model.relationshipNames).to.deep.equal(['owner', 'kind']);
+            const { box: model } = new Jsona({ jsonPropertiesMapper: new FieldWritingMapper() }).deserialize({
+                data: { type: 'shelf', id: '1', relationships: { box: { data: { type: 'box', id: '1', meta: { n: 1 } } } } },
+                included: [linkedBox, user],
+            }) as TJsonaModel;
+            expect([model.owner, model.author]).to.deep.equal([userModel, 'text']);
+            expect(model.relationshipNames).to.deep.equal(['owner']);
             expect(model.nonStandardRelationships).to.deep.equal({ author: userModel });
         });
     }
-
-    it('a field a custom createModel initialised is no attribute: a relationship of that name takes it', () => {
-        class InitialisingMapper extends JsonPropertiesMapper {
-            createModel(type: string) {
-                return type === 'box' ? { type, note: null } : { type };
-            }
-        }
-        const model = new Jsona({ jsonPropertiesMapper: new InitialisingMapper() })
-            .deserialize(box({ relationships: { note: link(user) } }, [user])) as TJsonaModel;
-        expect(model.note).to.deep.equal(userModel);
-        expect(model.relationshipNames).to.deep.equal(['note']);
-    });
 
     class BoxModel {
         [name: string]: unknown;
