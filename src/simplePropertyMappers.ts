@@ -8,6 +8,7 @@ import {
     TJsonaRelationships, TJsonaRelationshipBuild, TJsonApiLinks, TResourceIdObj
 } from './JsonaTypes.js';
 import {
+    TFieldsRemapSection,
     TNormalizedFieldsRemap,
     checkIsPrototypeSetterKey,
     checkIsRecord,
@@ -47,6 +48,19 @@ const addNonStandardMembers = (members: TAnyKeyValueObject, container: unknown):
             members[name] = value;
         }
     }
+};
+
+/**
+ * The JSON name of a model field that fieldsRemap did not rename. Usually the converted one, but when another field of the resource has
+ * that name (one kept aside, or one fieldsRemap renames), this field was sent as `modelName`.
+ */
+const getPlainJsonName = (modelName: string, convertedName: string, container: unknown, remapSection?: TFieldsRemapSection): string => {
+    if (convertedName === modelName) {
+        return modelName;
+    }
+    const isNameOfAnotherField = remapSection?.toModel[convertedName] !== undefined
+        || (checkIsRecord(container) && Object.prototype.hasOwnProperty.call(container, convertedName));
+    return isNameOfAnotherField ? modelName : convertedName;
 };
 
 export class ModelPropertiesMapper implements IModelPropertiesMapper {
@@ -95,19 +109,21 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
             );
         }
 
-        const remappedNames = this.fieldsRemap?.attributes.toJson;
+        const fieldsRemap = this.fieldsRemap?.attributes;
+        const nonStandardAttributes = getModelProperty(model, NON_STANDARD_ATTRIBUTES_PROP);
         const attributes = {};
         Object.keys(model).forEach((attrName) => {
             if (reservedModelProps.has(attrName) || checkIsPrototypeSetterKey(attrName) || relationshipNames.indexOf(attrName) !== -1) {
                 return;
             }
-            const jsonName = remappedNames?.[attrName] ?? this.toWireAttributeName(attrName);
+            const jsonName = fieldsRemap?.toJson[attrName]
+                ?? getPlainJsonName(attrName, this.toWireAttributeName(attrName), nonStandardAttributes, fieldsRemap);
             if (!checkIsPrototypeSetterKey(jsonName)) {
                 attributes[jsonName] = this.toWireAttributeValue(model[attrName]);
             }
         });
 
-        addNonStandardMembers(attributes, getModelProperty(model, NON_STANDARD_ATTRIBUTES_PROP));
+        addNonStandardMembers(attributes, nonStandardAttributes);
 
         return attributes;
     }
@@ -128,7 +144,8 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
 
         // Names from the model, which may come from input: strings only, never "__proto__", and read from the model itself or its
         // class (own lazy getters, explicit nulls, class accessors), never from Object.prototype.
-        const remappedNames = this.fieldsRemap?.relationships.toJson;
+        const fieldsRemap = this.fieldsRemap?.relationships;
+        const nonStandardRelationships = getModelProperty(model, NON_STANDARD_RELATIONSHIPS_PROP);
         const relationships: TJsonaRelationships = {};
         relationshipNames.forEach((relationName) => {
             if (!checkIsSafeKey(relationName)) {
@@ -138,13 +155,14 @@ export class ModelPropertiesMapper implements IModelPropertiesMapper {
             if (relation === undefined) {
                 return;
             }
-            const jsonName = remappedNames?.[relationName] ?? this.toWireRelationshipName(relationName);
+            const jsonName = fieldsRemap?.toJson[relationName]
+                ?? getPlainJsonName(relationName, this.toWireRelationshipName(relationName), nonStandardRelationships, fieldsRemap);
             if (checkIsSafeKey(jsonName)) {
                 relationships[jsonName] = relation as TJsonaRelationships[string];
             }
         });
 
-        addNonStandardMembers(relationships, getModelProperty(model, NON_STANDARD_RELATIONSHIPS_PROP));
+        addNonStandardMembers(relationships, nonStandardRelationships);
 
         // as before: a model without relationship names has no relationships
         if (!relationshipNames.length && !Object.keys(relationships).length) {

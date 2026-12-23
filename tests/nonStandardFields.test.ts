@@ -81,7 +81,7 @@ const box = (members: Partial<TJsonApiData>, included: TJsonApiData[] = []): TJs
     data: { type: 'box', id: '1', attributes: {}, ...members }, included,
 });
 
-/** VERIFICATION rows of the plan, each a body and the fieldsRemap it is read with; `switchCaseOnly` rows test name conversion. */
+/** Each case: a body and the fieldsRemap it is read with; `switchCaseOnly` cases test name conversion. */
 type TCase = { name: string, body: TJsonApiBody, fieldsRemap?: TJsonaFieldsRemap, switchCaseOnly?: boolean };
 
 const cases: Record<string, TCase> = {
@@ -140,6 +140,27 @@ const cases: Record<string, TCase> = {
             relationships: { 'my-note': link(user), myNote: link(kind), 'relationship-names': link(kind) },
         }, [user, kind]),
         switchCaseOnly: true,
+    },
+    convertedClashCamelFirst: {
+        name: 'two names that convert to one, the converted one first',
+        body: box({
+            attributes: { fooBar: 1, 'foo-bar': 2 },
+            relationships: { myNote: link(kind), 'my-note': link(user) },
+        }, [user, kind]),
+        switchCaseOnly: true,
+    },
+    remapBesideConverted: {
+        name: 'a remapped field and a plain one whose name converts to it',
+        body: box({
+            attributes: { 'foo-bar': 'remapped', fooBar: 'plain' },
+            relationships: { 'my-note': link(user), myNote: link(kind) },
+        }, [user, kind]),
+        fieldsRemap: { attributes: { 'foo-bar': 'foo' }, relationships: { 'my-note': 'note' } },
+    },
+    remapSourceAbsent: {
+        name: 'a plain field whose name converts to a remapped one the body does not have',
+        body: box({ attributes: { fooBar: 'plain' }, relationships: { myNote: link(kind) } }, [kind]),
+        fieldsRemap: { attributes: { 'foo-bar': 'foo' }, relationships: { 'my-note': 'note' } },
     },
 };
 
@@ -247,6 +268,13 @@ describe('fields kept aside: placement', () => {
                 expect(model.myNote).to.deep.equal(userModel);
                 expect(model.relationshipNames).to.deep.equal(['myNote']);
                 expect(model.nonStandardRelationships).to.deep.equal({ myNote: kindModel, 'relationship-names': kindModel });
+            });
+
+            it('two names that convert to one, the converted one first: it stays, the other goes aside', () => {
+                const model = read(createJsona, reader, cases.convertedClashCamelFirst);
+                expect([model.fooBar, model.myNote]).to.deep.equal([1, kindModel]);
+                expect(model.nonStandardAttributes).to.deep.equal({ 'foo-bar': 2 });
+                expect(model.nonStandardRelationships).to.deep.equal({ 'my-note': userModel });
             });
 
             it('values kept aside are as sent: no case conversion of nested keys', () => {
