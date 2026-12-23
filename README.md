@@ -118,7 +118,8 @@ dataFormatter.deserialize({
 ```
 
 - A container is on the model only when it holds something. Its names are exported as `NON_STANDARD_ATTRIBUTES_PROP` and `NON_STANDARD_RELATIONSHIPS_PROP`.
-- `serialize` sends both containers back under the names they hold, so a model from `deserialize` or `denormalizeReduxObject` round-trips. When a model has a field and a container entry of one name, the field wins. `includeNames` names such a relationship as in the JSON: `includeNames: ['author']`.
+- `serialize` sends both containers back under the names they hold, so a model from `deserialize` or `denormalizeReduxObject` round-trips (names that the switch-case mappers convert: see the next point). When a model has a field and a container entry of one name, the field wins. `includeNames` names such a relationship as in the JSON: `includeNames: ['author']`.
+- With the switch-case mappers a name is converted back by rule, as the model does not keep the original: a name that mixes both styles (`address-line1`) comes back as `address-line-1`, or as `addressLine1` when another field has that name, and of three names that convert to one, one can be lost.
 - `serialize` writes only `type`, `id`, `attributes` and `relationships`: a resource's own `meta` and `links`, a linkage's `meta` and a relationship's `links` and `meta` never go out, and `model.meta`, `model.links` and `model.resourceIdObjMeta` are no attributes.
 - The values in the containers are raw input: never validated (an `id` there may be an object).
 - Jsona itself finds related, included and cached resources by the `type` and `id` that the resource declares, never by such a field. The same goes for `denormalizeReduxObject`.
