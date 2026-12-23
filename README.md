@@ -139,6 +139,7 @@ dataFormatter.deserialize({
 
 - Keys are the field names as the API sends them, values the model property names. Both are used verbatim: `SwitchCaseJsonMapper` converts neither side, but it converts the nested keys of a remapped attribute's value, and `SwitchCaseModelMapper` converts them back.
 - Any attribute or relationship may be remapped. A remapped field always goes onto the model, and takes its new name from a plain field that would have it: that one goes aside. `serialize` gives it back its own name.
+- `includeNames` names a remapped relationship by its JSON name too: `includeNames: ['type']` in the example above, not `['kindModel']`.
 - Tip: `fieldsRemap: {attributes: {meta: 'metaAttribute'}}` puts an attribute named `meta` on the model next to the resource's own `model.meta`.
 - `new Jsona({fieldsRemap})` configures the built-in mappers that instance creates. With your own mappers, pass it to their constructors instead (`new JsonPropertiesMapper({fieldsRemap})`, `new ModelPropertiesMapper({fieldsRemap})`, and the options of both switch-case mappers): `fieldsRemap` together with a custom `jsonPropertiesMapper` or `modelPropertiesMapper` throws.
 - An invalid `fieldsRemap` throws at construction: a new name that is not a non-empty string, `__proto__` on either side, one of the names Jsona writes itself (see above) as a new name, or two fields (of one section or of both) with one new name.
@@ -298,7 +299,8 @@ export const dataFormatter = new Jsona({
 4. `SwitchCaseJsonMapper`: of two names that convert to one, the second goes to `nonStandard*` under its name in the body. 1.x kept the later one.
 5. The one-time `console.warn` about a replaced `type` or `id` is gone. Custom mappers: the interfaces are unchanged; a mapper that extends a built-in one picks up the new rules.
 6. Servers: with the built-in mappers, `model.id` and `model.type` are again the declared and validated ones. The containers hold raw input.
-7. Attributes and relationships named `meta`, `links` or `resourceIdObjMeta` go to `nonStandard*`. 1.x replaced them with the resource's own member when it had one. `serialize` no longer sends `model.meta`, `model.links` and `model.resourceIdObjMeta` as attributes.
+7. Attributes and relationships named `meta`, `links` or `resourceIdObjMeta` go to `nonStandard*`. In 1.x the resource's own member replaced such an attribute, and such a relationship replaced the resource's own member. `serialize` no longer sends `model.meta`, `model.links` and `model.resourceIdObjMeta` as attributes: to send an attribute with such a name, put it in `nonStandardAttributes` or [remap](#fieldsremap) it.
+8. `SwitchCaseJsonMapper` converts the names and values of `attributes` that is an instance of a class, like those of a plain object. 1.x left them as they were. A parsed JSON body never has one.
 
 ### License
 Jsona, examples provided in this repository and in the documentation are [MIT licensed](./LICENSE).
